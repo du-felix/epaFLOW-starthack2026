@@ -1,0 +1,24 @@
+# Python
+backend/.venv/
+backend/db.sqlite3
+__pycache__/
+*.pyc
+
+# Node
+frontend/node_modules/
+frontend/dist/
+
+# IDE
+.vscode/
+.idea/
+*.swp
+
+# OS
+.DS_Store
+
+# Env
+.env
+.env.local
+
+# Claude local settings
+.claude/settings.local.json
