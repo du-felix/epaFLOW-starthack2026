@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { runPipeline, runVerification, runCrossValidation, runRoundtripTest, getStats } from '../api'
+import { runPipeline, runVerification, runCrossValidation, runRoundtripTest, runClinicHarmonization, getStats } from '../api'
 
 const TABLE_LABELS = {
   import_labs_data: 'Lab Results',
@@ -19,7 +19,37 @@ const ERROR_FILES = {
   import_nursing_daily_reports_data: ['synth_nursing_daily_reports.csv', 'synth_nursing_daily_reports.xlsx'],
 }
 
+const TABS = [
+  { id: 'pipeline', label: 'Pipeline', icon: (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5">
+      <path d="M3 4.5h14.25M3 9h9.75M3 13.5h5.25m5.25-.75L17.25 9m0 0L21 12.75M17.25 9v12" />
+    </svg>
+  )},
+  { id: 'verify', label: 'Verification', icon: (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5">
+      <path d="M9 12.75L11.25 15 15 9.75M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
+    </svg>
+  )},
+  { id: 'cross', label: 'Cross-Validation', icon: (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5">
+      <path d="M7.5 21L3 16.5m0 0L7.5 12M3 16.5h13.5m0-13.5L21 7.5m0 0L16.5 12M21 7.5H7.5" />
+    </svg>
+  )},
+  { id: 'roundtrip', label: 'Round-Trip', icon: (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5">
+      <path d="M19.5 12c0-1.232-.046-2.453-.138-3.662a4.006 4.006 0 00-3.7-3.7 48.678 48.678 0 00-7.324 0 4.006 4.006 0 00-3.7 3.7c-.017.22-.032.441-.046.662M19.5 12l3-3m-3 3l-3-3m-12 3c0 1.232.046 2.453.138 3.662a4.006 4.006 0 003.7 3.7 48.656 48.656 0 007.324 0 4.006 4.006 0 003.7-3.7c.017-.22.032-.441.046-.662M4.5 12l3 3m-3-3l-3 3" />
+    </svg>
+  )},
+  { id: 'clinic', label: 'Clinic Harmonize', icon: (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5">
+      <path d="M2.25 21h19.5m-18-18v18m10.5-18v18m6-13.5V21M6.75 6.75h.75m-.75 3h.75m-.75 3h.75m3-6h.75m-.75 3h.75m-.75 3h.75M6.75 21v-3.375c0-.621.504-1.125 1.125-1.125h2.25c.621 0 1.125.504 1.125 1.125V21M3 3h12m-.75 4.5H21m-3 4.5h.008v.008H18v-.008zm0 3h.008v.008H18v-.008zm0 3h.008v.008H18v-.008z" />
+    </svg>
+  )},
+]
+
 export default function Pipeline() {
+  const [activeTab, setActiveTab] = useState('pipeline')
+
   const [running, setRunning] = useState(false)
   const [result, setResult] = useState(null)
   const [stats, setStats] = useState(null)
@@ -40,6 +70,11 @@ export default function Pipeline() {
   const [rtResult, setRtResult] = useState(null)
   const [rtError, setRtError] = useState('')
   const [rtExpanded, setRtExpanded] = useState(null)
+
+  const [chRunning, setChRunning] = useState(false)
+  const [chResult, setChResult] = useState(null)
+  const [chError, setChError] = useState('')
+  const [chExpanded, setChExpanded] = useState(null)
 
   const handleRun = async () => {
     setRunning(true)
@@ -96,552 +131,609 @@ export default function Pipeline() {
     setRtRunning(false)
   }
 
+  const handleClinicHarmonize = async () => {
+    setChRunning(true)
+    setChError('')
+    setChResult(null)
+    try {
+      const res = await runClinicHarmonization()
+      setChResult(res)
+    } catch (e) {
+      setChError(e.message)
+    }
+    setChRunning(false)
+  }
+
   const tables = result?.tables || {}
 
   return (
     <div className="page">
-      {/* ─── Section 1: Full Pipeline ─── */}
-      <div className="page-header">
-        <div>
-          <h1>Data Harmonization Pipeline</h1>
-          <p className="muted">Processes error files only — normalizes, inserts valid rows, then reconciles corrupted data iteratively against the DB.</p>
-        </div>
-        <button className="btn primary" disabled={running} onClick={handleRun}>
-          {running ? 'Running...' : 'Run Pipeline'}
-        </button>
+      <div className="page-top">
+        <h1 className="page-title">Data Harmonization</h1>
+        <p className="page-subtitle">Process, validate, and verify healthcare data quality</p>
       </div>
 
-      {running && (
-        <div className="pipeline-running">
-          <div className="spinner" />
-          <p>Processing all source files through the pipeline...</p>
-        </div>
-      )}
+      <div className="tab-bar">
+        {TABS.map(tab => (
+          <button
+            key={tab.id}
+            className={`tab ${activeTab === tab.id ? 'active' : ''}`}
+            onClick={() => setActiveTab(tab.id)}
+          >
+            <span className="tab-icon">{tab.icon}</span>
+            <span>{tab.label}</span>
+            {tab.id === 'pipeline' && result && <span className="tab-dot done" />}
+            {tab.id === 'verify' && verifyResult && <span className="tab-dot done" />}
+            {tab.id === 'cross' && cvResult && <span className="tab-dot done" />}
+            {tab.id === 'roundtrip' && rtResult && <span className="tab-dot done" />}
+            {tab.id === 'clinic' && chResult && <span className="tab-dot done" />}
+          </button>
+        ))}
+      </div>
 
-      {error && <div className="banner err-banner">{error}</div>}
-
-      {result && (
-        <>
-          <div className="pipeline-summary">
-            <div className="summary-card">
-              <span className="summary-val">{result.iterations}</span>
-              <span className="summary-label">Iterations</span>
+      {/* ─── Tab: Pipeline ─── */}
+      {activeTab === 'pipeline' && (
+        <div className="tab-content">
+          <div className="section-header">
+            <div>
+              <h2>Full Pipeline</h2>
+              <p className="muted">Normalizes error files, inserts valid rows, then reconciles corrupted data iteratively against the DB.</p>
             </div>
-            <div className="summary-card">
-              <span className="summary-val">
-                {Object.values(tables).reduce((s, t) => s + (t.error_rows_total || 0), 0).toLocaleString()}
-              </span>
-              <span className="summary-label">Total Error Rows</span>
-            </div>
-            <div className="summary-card">
-              <span className="summary-val">
-                {Object.values(tables).reduce((s, t) => s + (t.total_in_db || 0), 0).toLocaleString()}
-              </span>
-              <span className="summary-label">Inserted into DB</span>
-            </div>
-            <div className="summary-card warn">
-              <span className="summary-val">
-                {Object.values(tables).reduce((s, t) => s + (t.corrupted_remaining || 0), 0).toLocaleString()}
-              </span>
-              <span className="summary-label">Unrecoverable</span>
-            </div>
+            <button className="btn primary" disabled={running} onClick={handleRun}>
+              {running ? <><span className="btn-spinner" /> Running...</> : 'Run Pipeline'}
+            </button>
           </div>
 
-          <div className="table-results">
-            {Object.entries(tables).map(([tableName, data]) => (
-              <div key={tableName} className="result-card">
-                <div
-                  className="result-header"
-                  onClick={() => setExpanded(expanded === tableName ? null : tableName)}
-                >
-                  <div className="result-title">
-                    <h3>{TABLE_LABELS[tableName] || tableName}</h3>
-                    <span className="result-total">{(data.total_in_db || 0).toLocaleString()} rows</span>
-                  </div>
-                  <div className="result-badges">
-                    <span className="badge ok">{(data.total_in_db || 0).toLocaleString()} inserted</span>
-                    <span className="badge warn">{(data.corrupted_remaining || 0).toLocaleString()} corrupted</span>
-                  </div>
-                  <span className="chevron">{expanded === tableName ? '▲' : '▼'}</span>
-                </div>
+          {running && <LoadingState text="Processing all source files through the pipeline..." />}
+          {error && <div className="banner err">{error}</div>}
 
-                {expanded === tableName && (
-                  <div className="result-detail">
-                    <div className="file-list">
-                      {(ERROR_FILES[tableName] || []).map(f => (
-                        <div key={f} className="file-tag error-tag">{f}</div>
-                      ))}
-                    </div>
-                    <div className="detail-stats">
-                      <div><strong>Error rows processed:</strong> {(data.error_rows_total || 0).toLocaleString()}</div>
-                      <div><strong>Inserted into DB:</strong> {(data.total_in_db || 0).toLocaleString()}</div>
-                      <div><strong>Unrecoverable:</strong> {(data.corrupted_remaining || 0).toLocaleString()}</div>
-                    </div>
-
-                    {stats?.[tableName]?.sample?.length > 0 && (
-                      <div className="detail-section">
-                        <h4>DB Sample</h4>
-                        <div className="tbl-wrap">
-                          <table className="tbl compact">
-                            <thead>
-                              <tr>
-                                {Object.keys(stats[tableName].sample[0]).map(k => (
-                                  <th key={k}>{k}</th>
-                                ))}
-                              </tr>
-                            </thead>
-                            <tbody>
-                              {stats[tableName].sample.map((row, i) => (
-                                <tr key={i}>
-                                  {Object.values(row).map((v, j) => (
-                                    <td key={j}>{v || ''}</td>
-                                  ))}
-                                </tr>
-                              ))}
-                            </tbody>
-                          </table>
-                        </div>
-                      </div>
-                    )}
-
-                    {data.corrupted_sample?.length > 0 && (
-                      <div className="detail-section">
-                        <h4>Corrupted Data Sample ({data.corrupted_remaining} rows)</h4>
-                        <div className="tbl-wrap">
-                          <table className="tbl compact corrupted">
-                            <thead>
-                              <tr>
-                                {Object.keys(data.corrupted_sample[0]).map(k => (
-                                  <th key={k}>{k}</th>
-                                ))}
-                              </tr>
-                            </thead>
-                            <tbody>
-                              {data.corrupted_sample.slice(0, 20).map((row, i) => (
-                                <tr key={i}>
-                                  {Object.values(row).map((v, j) => (
-                                    <td key={j}>{v ?? ''}</td>
-                                  ))}
-                                </tr>
-                              ))}
-                            </tbody>
-                          </table>
-                        </div>
-                      </div>
-                    )}
-                  </div>
-                )}
+          {result && (
+            <>
+              <div className="kpi-row">
+                <KPI value={result.iterations} label="Iterations" />
+                <KPI value={Object.values(tables).reduce((s, t) => s + (t.error_rows_total || 0), 0).toLocaleString()} label="Total Error Rows" />
+                <KPI value={Object.values(tables).reduce((s, t) => s + (t.total_in_db || 0), 0).toLocaleString()} label="Inserted into DB" accent="green" />
+                <KPI value={Object.values(tables).reduce((s, t) => s + (t.corrupted_remaining || 0), 0).toLocaleString()} label="Unrecoverable" accent="red" />
               </div>
-            ))}
-          </div>
-        </>
-      )}
 
-      {/* ─── Section 2: Verification ─── */}
-      <div className="section-divider" />
-      <div className="page-header">
-        <div>
-          <h1>Pipeline Verification</h1>
-          <p className="muted">Runs the pipeline on clean files only, then compares every DB cell against the source file to verify correctness.</p>
-        </div>
-        <button className="btn secondary" disabled={verifying} onClick={handleVerify}>
-          {verifying ? 'Verifying...' : 'Run Verification'}
-        </button>
-      </div>
-
-      {verifying && (
-        <div className="pipeline-running">
-          <div className="spinner" />
-          <p>Processing clean files and comparing against source...</p>
-        </div>
-      )}
-
-      {verifyError && <div className="banner err-banner">{verifyError}</div>}
-
-      {verifyResult && (
-        <div className="table-results">
-          {verifyResult.map((t) => {
-            const isExpanded = verifyExpanded === t.table
-            const accClass = t.overall_accuracy >= 99 ? 'high' : t.overall_accuracy >= 90 ? 'med' : 'low'
-            return (
-              <div key={t.table} className="result-card">
-                <div
-                  className="result-header"
-                  onClick={() => setVerifyExpanded(isExpanded ? null : t.table)}
-                >
-                  <div className="result-title">
-                    <h3>{t.label}</h3>
-                    <span className="result-total">{t.db_rows ?? 0} rows in DB</span>
-                  </div>
-                  <div className="result-badges">
-                    <span className={`accuracy-badge ${accClass}`}>{t.overall_accuracy}%</span>
-                    <span className="badge ok">{t.correct_cells} correct</span>
-                    {t.wrong_cells > 0 && <span className="badge failed">{t.wrong_cells} wrong</span>}
-                  </div>
-                  <span className="chevron">{isExpanded ? '▲' : '▼'}</span>
-                </div>
-
-                {isExpanded && (
-                  <div className="result-detail">
-                    <div className="file-list">
-                      <div className="file-tag clean-tag">Source: {t.file}</div>
-                    </div>
-                    <div className="detail-stats">
-                      <div><strong>Source rows:</strong> {t.source_rows}</div>
-                      <div><strong>DB rows:</strong> {t.db_rows}</div>
-                      <div><strong>Matched keys:</strong> {t.matched_keys}</div>
-                      <div><strong>Missing from DB:</strong> {t.missing_from_db}</div>
-                    </div>
-
-                    {/* Accuracy bar */}
-                    <div className="accuracy-bar-wrap">
-                      <div className="accuracy-bar">
-                        <div className="accuracy-fill ok" style={{ width: `${t.overall_accuracy}%` }} />
-                        {t.wrong_cells > 0 && (
-                          <div className="accuracy-fill bad" style={{ width: `${100 - t.overall_accuracy}%` }} />
+              <div className="card-list">
+                {Object.entries(tables).map(([tableName, data]) => (
+                  <div key={tableName} className="card">
+                    <div className="card-header" onClick={() => setExpanded(expanded === tableName ? null : tableName)}>
+                      <div className="card-title-row">
+                        <h3>{TABLE_LABELS[tableName] || tableName}</h3>
+                        <span className="card-meta">{(data.total_in_db || 0).toLocaleString()} rows</span>
+                      </div>
+                      <div className="card-badges">
+                        <span className="pill green">{(data.total_in_db || 0).toLocaleString()} inserted</span>
+                        {(data.corrupted_remaining || 0) > 0 && (
+                          <span className="pill orange">{(data.corrupted_remaining || 0).toLocaleString()} corrupted</span>
                         )}
-                      </div>
-                      <span className="accuracy-text">{t.correct_cells} / {t.total_cells} cells correct</span>
-                    </div>
-
-                    {/* Per-field breakdown */}
-                    <div className="detail-section">
-                      <h4>Per-Field Accuracy</h4>
-                      <div className="tbl-wrap">
-                        <table className="tbl compact">
-                          <thead>
-                            <tr>
-                              <th>Field</th>
-                              <th>Total</th>
-                              <th>Correct</th>
-                              <th>Wrong</th>
-                              <th>Accuracy</th>
-                              <th></th>
-                            </tr>
-                          </thead>
-                          <tbody>
-                            {t.field_results?.map(f => (
-                              <tr key={f.field} className={f.wrong > 0 ? 'row-warn' : ''}>
-                                <td><code>{f.field}</code></td>
-                                <td>{f.total}</td>
-                                <td>{f.correct}</td>
-                                <td className={f.wrong > 0 ? 'warn' : ''}>{f.wrong}</td>
-                                <td>
-                                  <div className="mini-bar-wrap">
-                                    <div className="mini-bar" style={{
-                                      width: `${f.accuracy}%`,
-                                      background: f.accuracy >= 99 ? 'var(--green)' : f.accuracy >= 90 ? 'var(--yellow)' : 'var(--red)',
-                                    }} />
-                                    <span>{f.accuracy}%</span>
-                                  </div>
-                                </td>
-                                <td className="mismatches">
-                                  {f.mismatches?.slice(0, 2).map((m, i) => (
-                                    <div key={i} className="mismatch">
-                                      key={m.key}: <span className="expected">{m.expected || '∅'}</span> → <span className="got">{m.got || '∅'}</span>
-                                    </div>
-                                  ))}
-                                </td>
-                              </tr>
-                            ))}
-                          </tbody>
-                        </table>
+                        <span className="chevron">{expanded === tableName ? '\u25B2' : '\u25BC'}</span>
                       </div>
                     </div>
 
-                    {/* Mismatch sample */}
-                    {t.mismatch_sample?.length > 0 && (
-                      <div className="detail-section">
-                        <h4>Mismatch Details ({t.wrong_cells} total)</h4>
-                        <div className="tbl-wrap">
-                          <table className="tbl compact">
-                            <thead>
-                              <tr><th>Key</th><th>Field</th><th>Expected</th><th>Got</th></tr>
-                            </thead>
-                            <tbody>
-                              {t.mismatch_sample.slice(0, 20).map((m, i) => (
-                                <tr key={i}>
-                                  <td>{m.key}</td>
-                                  <td><code>{m.field}</code></td>
-                                  <td className="cell-expected">{m.expected || '∅'}</td>
-                                  <td className="cell-got">{m.got || '∅'}</td>
-                                </tr>
-                              ))}
-                            </tbody>
-                          </table>
+                    {expanded === tableName && (
+                      <div className="card-body">
+                        <div className="tag-row">
+                          {(ERROR_FILES[tableName] || []).map(f => (
+                            <span key={f} className="tag red">{f}</span>
+                          ))}
                         </div>
-                      </div>
-                    )}
-                  </div>
-                )}
-              </div>
-            )
-          })}
-        </div>
-      )}
-
-      {/* ─── Section 3: Cross-Validation ─── */}
-      <div className="section-divider" />
-      <div className="page-header">
-        <div>
-          <h1>Cross-Validation</h1>
-          <p className="muted">Validates the error-pipeline DB via ground-truth comparison, cross-table joins, referential integrity, duplicate detection, and medical sanity checks.</p>
-        </div>
-        <button className="btn secondary" disabled={validating} onClick={handleCrossValidate}>
-          {validating ? 'Validating...' : 'Run Cross-Validation'}
-        </button>
-      </div>
-
-      {validating && (
-        <div className="pipeline-running">
-          <div className="spinner" />
-          <p>Running cross-validation checks against the DB...</p>
-        </div>
-      )}
-
-      {cvError && <div className="banner err-banner">{cvError}</div>}
-
-      {cvResult && (
-        <>
-          {/* Summary score */}
-          <div className="pipeline-summary">
-            <div className={`summary-card ${cvResult.summary.score >= 90 ? '' : 'warn'}`}>
-              <span className="summary-val">{cvResult.summary.score}%</span>
-              <span className="summary-label">Overall Score</span>
-            </div>
-            <div className="summary-card">
-              <span className="summary-val">{cvResult.summary.passed}</span>
-              <span className="summary-label">Checks Passed</span>
-            </div>
-            <div className={`summary-card ${cvResult.summary.failed > 0 ? 'warn' : ''}`}>
-              <span className="summary-val">{cvResult.summary.failed}</span>
-              <span className="summary-label">Checks Failed</span>
-            </div>
-            <div className="summary-card">
-              <span className="summary-val">{cvResult.summary.total_checks}</span>
-              <span className="summary-label">Total Checks</span>
-            </div>
-          </div>
-
-          {/* Sections */}
-          {[
-            { key: 'ground_truth', title: 'Ground Truth vs DB', icon: 'GT' },
-            { key: 'cross_table_joins', title: 'Cross-Table Joins', icon: 'JN' },
-            { key: 'referential_integrity', title: 'Referential Integrity', icon: 'RI' },
-            { key: 'duplicate_check', title: 'Duplicate Detection', icon: 'DK' },
-            { key: 'medical_sanity', title: 'Medical Sanity', icon: 'MS' },
-          ].map(section => {
-            const data = cvResult[section.key]
-            const checks = data?.checks || []
-            const allPassed = checks.every(c => c.passed)
-            const isOpen = cvExpanded === section.key
-
-            return (
-              <div key={section.key} className="result-card">
-                <div
-                  className="result-header"
-                  onClick={() => setCvExpanded(isOpen ? null : section.key)}
-                >
-                  <div className="result-title">
-                    <h3>{section.title}</h3>
-                    <span className="result-total">{checks.length} checks</span>
-                  </div>
-                  <div className="result-badges">
-                    <span className={`badge ${allPassed ? 'ok' : 'failed'}`}>
-                      {allPassed ? 'ALL PASSED' : `${checks.filter(c => !c.passed).length} FAILED`}
-                    </span>
-                  </div>
-                  <span className="chevron">{isOpen ? '▲' : '▼'}</span>
-                </div>
-
-                {isOpen && (
-                  <div className="result-detail">
-                    {checks.map((check, i) => (
-                      <div key={i} className={`cv-check ${check.passed ? 'cv-pass' : 'cv-fail'}`}>
-                        <div className="cv-check-header">
-                          <span className={`cv-indicator ${check.passed ? 'pass' : 'fail'}`}>
-                            {check.passed ? 'PASS' : 'FAIL'}
-                          </span>
-                          <span className="cv-check-name">{check.name}</span>
-                        </div>
-                        <div className="cv-check-details">
-                          {/* Render all numeric/string properties as key-value pairs */}
-                          {Object.entries(check)
-                            .filter(([k, v]) => !['name', 'passed', 'mismatches', 'conflict_samples',
-                              'contradiction_samples', 'samples', 'outlier_samples', 'invalid_samples'].includes(k)
-                              && (typeof v === 'number' || typeof v === 'string'))
-                            .map(([k, v]) => (
-                              <span key={k} className="cv-stat">
-                                <strong>{k.replace(/_/g, ' ')}:</strong> {typeof v === 'number' && v > 999 ? v.toLocaleString() : v}
-                              </span>
-                            ))}
+                        <div className="stat-grid">
+                          <div><span className="stat-label">Error rows processed</span><span className="stat-val">{(data.error_rows_total || 0).toLocaleString()}</span></div>
+                          <div><span className="stat-label">Inserted into DB</span><span className="stat-val">{(data.total_in_db || 0).toLocaleString()}</span></div>
+                          <div><span className="stat-label">Unrecoverable</span><span className="stat-val txt-red">{(data.corrupted_remaining || 0).toLocaleString()}</span></div>
                         </div>
 
-                        {/* Show mismatches / samples if present */}
-                        {(check.mismatches?.length > 0 || check.conflict_samples?.length > 0 ||
-                          check.contradiction_samples?.length > 0 || check.samples?.length > 0 ||
-                          check.outlier_samples?.length > 0 || check.invalid_samples?.length > 0) && (
-                          <div className="cv-samples">
-                            {(check.mismatches || check.conflict_samples || check.contradiction_samples ||
-                              check.samples || check.outlier_samples || check.invalid_samples || [])
-                              .slice(0, 5)
-                              .map((s, j) => (
-                                <div key={j} className="cv-sample-row">
-                                  {Object.entries(s).map(([k, v]) => (
-                                    <span key={k}>
-                                      <strong>{k}:</strong> {Array.isArray(v) ? v.join(', ') : String(v)}
-                                    </span>
-                                  ))}
-                                </div>
-                              ))}
+                        {stats?.[tableName]?.sample?.length > 0 && (
+                          <div className="subsection">
+                            <h4>DB Sample</h4>
+                            <DataTable rows={stats[tableName].sample} />
+                          </div>
+                        )}
+
+                        {data.corrupted_sample?.length > 0 && (
+                          <div className="subsection">
+                            <h4>Corrupted Data Sample <span className="muted">({data.corrupted_remaining} rows)</span></h4>
+                            <DataTable rows={data.corrupted_sample.slice(0, 20)} variant="error" />
                           </div>
                         )}
                       </div>
-                    ))}
+                    )}
                   </div>
-                )}
+                ))}
               </div>
-            )
-          })}
-        </>
-      )}
-
-      {/* ─── Section 4: Round-Trip Test ─── */}
-      <div className="section-divider" />
-      <div className="page-header">
-        <div>
-          <h1>Round-Trip Proof</h1>
-          <p className="muted">Generates a clean dataset, corrupts it with real error patterns (duplicates, special chars, format changes, wrong IDs), runs the pipeline, and verifies every recovered row matches the original.</p>
-        </div>
-        <button className="btn primary" disabled={rtRunning} onClick={handleRoundtrip}>
-          {rtRunning ? 'Testing...' : 'Run Round-Trip Test'}
-        </button>
-      </div>
-
-      {rtRunning && (
-        <div className="pipeline-running">
-          <div className="spinner" />
-          <p>Generating clean data, corrupting it, running pipeline, comparing...</p>
+            </>
+          )}
         </div>
       )}
 
-      {rtError && <div className="banner err-banner">{rtError}</div>}
-
-      {rtResult && (
-        <>
-          {/* Summary */}
-          <div className="pipeline-summary">
-            <div className={`summary-card ${rtResult.summary.all_passed ? '' : 'warn'}`}>
-              <span className="summary-val">{rtResult.summary.overall_accuracy}%</span>
-              <span className="summary-label">Cell Accuracy</span>
+      {/* ─── Tab: Verification ─── */}
+      {activeTab === 'verify' && (
+        <div className="tab-content">
+          <div className="section-header">
+            <div>
+              <h2>Pipeline Verification</h2>
+              <p className="muted">Runs the pipeline on clean files, then compares every DB cell against the source to verify correctness.</p>
             </div>
-            <div className="summary-card">
-              <span className="summary-val">{rtResult.summary.tables_passed}/{rtResult.summary.tables_total}</span>
-              <span className="summary-label">Tables Passed</span>
-            </div>
-            <div className="summary-card">
-              <span className="summary-val">{rtResult.summary.total_cells_compared.toLocaleString()}</span>
-              <span className="summary-label">Cells Compared</span>
-            </div>
-            <div className={`summary-card ${rtResult.summary.total_phantom_keys > 0 ? 'warn' : ''}`}>
-              <span className="summary-val">{rtResult.summary.total_phantom_keys}</span>
-              <span className="summary-label">Phantom Keys</span>
-            </div>
+            <button className="btn secondary" disabled={verifying} onClick={handleVerify}>
+              {verifying ? <><span className="btn-spinner" /> Verifying...</> : 'Run Verification'}
+            </button>
           </div>
 
-          <div className="rt-info">
-            <span>Pipeline converged in <strong>{rtResult.iterations}</strong> iterations</span>
-          </div>
+          {verifying && <LoadingState text="Processing clean files and comparing against source..." />}
+          {verifyError && <div className="banner err">{verifyError}</div>}
 
-          {/* Per-table results */}
-          <div className="table-results">
-            {Object.entries(rtResult.tables).map(([key, t]) => {
-              const isOpen = rtExpanded === key
-              return (
-                <div key={key} className="result-card">
-                  <div className="result-header" onClick={() => setRtExpanded(isOpen ? null : key)}>
-                    <div className="result-title">
-                      <h3>{t.label}</h3>
-                      <span className="result-total">
-                        {t.clean_rows} clean → {t.corrupted_rows} corrupted → {t.db_rows} recovered
-                      </span>
-                    </div>
-                    <div className="result-badges">
-                      <span className={`accuracy-badge ${t.cell_accuracy >= 99 ? 'high' : t.cell_accuracy >= 90 ? 'med' : 'low'}`}>
-                        {t.cell_accuracy}%
-                      </span>
-                      <span className={`badge ${t.phantom_keys === 0 ? 'ok' : 'failed'}`}>
-                        {t.phantom_keys === 0 ? 'No phantoms' : `${t.phantom_keys} phantom keys`}
-                      </span>
-                      <span className={`badge ${t.passed ? 'ok' : 'failed'}`}>
-                        {t.passed ? 'PASSED' : 'FAILED'}
-                      </span>
-                    </div>
-                    <span className="chevron">{isOpen ? '▲' : '▼'}</span>
-                  </div>
-
-                  {isOpen && (
-                    <div className="result-detail">
-                      <div className="detail-stats">
-                        <div><strong>Clean rows:</strong> {t.clean_rows}</div>
-                        <div><strong>Corrupted rows:</strong> {t.corrupted_rows}</div>
-                        <div><strong>DB rows:</strong> {t.db_rows}</div>
-                        <div><strong>Clean keys:</strong> {t.clean_keys}</div>
-                        <div><strong>DB keys:</strong> {t.db_keys}</div>
-                        <div><strong>Overlap keys:</strong> {t.overlap_keys}</div>
-                        <div><strong>Recovery rate:</strong> {t.recovery_rate}%</div>
-                        <div><strong>Phantom keys (not in clean):</strong> {t.phantom_keys}</div>
+          {verifyResult && (
+            <div className="card-list">
+              {verifyResult.map((t) => {
+                const isExpanded = verifyExpanded === t.table
+                const accClass = t.overall_accuracy >= 99 ? 'high' : t.overall_accuracy >= 90 ? 'med' : 'low'
+                return (
+                  <div key={t.table} className="card">
+                    <div className="card-header" onClick={() => setVerifyExpanded(isExpanded ? null : t.table)}>
+                      <div className="card-title-row">
+                        <h3>{t.label}</h3>
+                        <span className="card-meta">{t.db_rows ?? 0} rows in DB</span>
                       </div>
-
-                      {/* Accuracy bar */}
-                      <div className="accuracy-bar-wrap">
-                        <div className="accuracy-bar">
-                          <div className="accuracy-fill ok" style={{ width: `${t.cell_accuracy}%` }} />
-                          {t.wrong_cells > 0 && (
-                            <div className="accuracy-fill bad" style={{ width: `${100 - t.cell_accuracy}%` }} />
-                          )}
-                        </div>
-                        <span className="accuracy-text">
-                          {t.matching_cells.toLocaleString()} / {t.total_cells.toLocaleString()} cells match original
-                        </span>
+                      <div className="card-badges">
+                        <span className={`accuracy-pill ${accClass}`}>{t.overall_accuracy}%</span>
+                        <span className="pill green">{t.correct_cells} correct</span>
+                        {t.wrong_cells > 0 && <span className="pill red">{t.wrong_cells} wrong</span>}
+                        <span className="chevron">{isExpanded ? '\u25B2' : '\u25BC'}</span>
                       </div>
+                    </div>
 
-                      {t.phantom_samples?.length > 0 && (
-                        <div className="cv-samples">
-                          <strong>Phantom key samples:</strong> {t.phantom_samples.join(', ')}
+                    {isExpanded && (
+                      <div className="card-body">
+                        <div className="tag-row">
+                          <span className="tag green">Source: {t.file}</span>
                         </div>
-                      )}
+                        <div className="stat-grid">
+                          <div><span className="stat-label">Source rows</span><span className="stat-val">{t.source_rows}</span></div>
+                          <div><span className="stat-label">DB rows</span><span className="stat-val">{t.db_rows}</span></div>
+                          <div><span className="stat-label">Matched keys</span><span className="stat-val">{t.matched_keys}</span></div>
+                          <div><span className="stat-label">Missing from DB</span><span className="stat-val">{t.missing_from_db}</span></div>
+                        </div>
 
-                      {t.mismatches?.length > 0 && (
-                        <div className="detail-section">
-                          <h4>Mismatches ({t.wrong_cells} cells)</h4>
+                        <AccuracyBar pct={t.overall_accuracy} label={`${t.correct_cells} / ${t.total_cells} cells correct`} />
+
+                        <div className="subsection">
+                          <h4>Per-Field Accuracy</h4>
                           <div className="tbl-wrap">
-                            <table className="tbl compact">
+                            <table className="tbl">
                               <thead>
-                                <tr><th>Key</th><th>Field</th><th>Original</th><th>DB</th></tr>
+                                <tr>
+                                  <th>Field</th>
+                                  <th>Total</th>
+                                  <th>Correct</th>
+                                  <th>Wrong</th>
+                                  <th>Accuracy</th>
+                                  <th></th>
+                                </tr>
                               </thead>
                               <tbody>
-                                {t.mismatches.map((m, i) => (
-                                  <tr key={i}>
-                                    <td>{m.key}</td>
-                                    <td><code>{m.field}</code></td>
-                                    <td className="cell-expected">{m.clean || '∅'}</td>
-                                    <td className="cell-got">{m.db || '∅'}</td>
+                                {t.field_results?.map(f => (
+                                  <tr key={f.field} className={f.wrong > 0 ? 'row-warn' : ''}>
+                                    <td><code>{f.field}</code></td>
+                                    <td>{f.total}</td>
+                                    <td>{f.correct}</td>
+                                    <td className={f.wrong > 0 ? 'txt-red' : ''}>{f.wrong}</td>
+                                    <td>
+                                      <div className="mini-bar-wrap">
+                                        <div className="mini-bar" style={{
+                                          width: `${f.accuracy}%`,
+                                          background: f.accuracy >= 99 ? 'var(--green)' : f.accuracy >= 90 ? 'var(--yellow)' : 'var(--red)',
+                                        }} />
+                                        <span>{f.accuracy}%</span>
+                                      </div>
+                                    </td>
+                                    <td className="mismatch-cell">
+                                      {f.mismatches?.slice(0, 2).map((m, i) => (
+                                        <div key={i} className="mismatch-line">
+                                          <span className="mismatch-key">{m.key}:</span>
+                                          <span className="val-expected">{m.expected || '\u2205'}</span>
+                                          <span className="arrow">\u2192</span>
+                                          <span className="val-got">{m.got || '\u2205'}</span>
+                                        </div>
+                                      ))}
+                                    </td>
                                   </tr>
                                 ))}
                               </tbody>
                             </table>
                           </div>
                         </div>
+
+                        {t.mismatch_sample?.length > 0 && (
+                          <div className="subsection">
+                            <h4>Mismatch Details <span className="muted">({t.wrong_cells} total)</span></h4>
+                            <div className="tbl-wrap">
+                              <table className="tbl">
+                                <thead>
+                                  <tr><th>Key</th><th>Field</th><th>Expected</th><th>Got</th></tr>
+                                </thead>
+                                <tbody>
+                                  {t.mismatch_sample.slice(0, 20).map((m, i) => (
+                                    <tr key={i}>
+                                      <td>{m.key}</td>
+                                      <td><code>{m.field}</code></td>
+                                      <td className="cell-expected">{m.expected || '\u2205'}</td>
+                                      <td className="cell-got">{m.got || '\u2205'}</td>
+                                    </tr>
+                                  ))}
+                                </tbody>
+                              </table>
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                )
+              })}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* ─── Tab: Cross-Validation ─── */}
+      {activeTab === 'cross' && (
+        <div className="tab-content">
+          <div className="section-header">
+            <div>
+              <h2>Cross-Validation</h2>
+              <p className="muted">Validates via ground-truth comparison, cross-table joins, referential integrity, duplicate detection, and medical sanity checks.</p>
+            </div>
+            <button className="btn secondary" disabled={validating} onClick={handleCrossValidate}>
+              {validating ? <><span className="btn-spinner" /> Validating...</> : 'Run Cross-Validation'}
+            </button>
+          </div>
+
+          {validating && <LoadingState text="Running cross-validation checks against the DB..." />}
+          {cvError && <div className="banner err">{cvError}</div>}
+
+          {cvResult && (
+            <>
+              <div className="kpi-row">
+                <KPI value={`${cvResult.summary.score}%`} label="Overall Score" accent={cvResult.summary.score >= 90 ? 'green' : 'red'} />
+                <KPI value={cvResult.summary.passed} label="Checks Passed" accent="green" />
+                <KPI value={cvResult.summary.failed} label="Checks Failed" accent={cvResult.summary.failed > 0 ? 'red' : undefined} />
+                <KPI value={cvResult.summary.total_checks} label="Total Checks" />
+              </div>
+
+              <div className="card-list">
+                {[
+                  { key: 'ground_truth', title: 'Ground Truth vs DB', icon: 'GT' },
+                  { key: 'cross_table_joins', title: 'Cross-Table Joins', icon: 'JN' },
+                  { key: 'referential_integrity', title: 'Referential Integrity', icon: 'RI' },
+                  { key: 'duplicate_check', title: 'Duplicate Detection', icon: 'DK' },
+                  { key: 'medical_sanity', title: 'Medical Sanity', icon: 'MS' },
+                ].map(section => {
+                  const data = cvResult[section.key]
+                  const checks = data?.checks || []
+                  const allPassed = checks.every(c => c.passed)
+                  const isOpen = cvExpanded === section.key
+
+                  return (
+                    <div key={section.key} className="card">
+                      <div className="card-header" onClick={() => setCvExpanded(isOpen ? null : section.key)}>
+                        <div className="card-title-row">
+                          <span className="section-icon">{section.icon}</span>
+                          <h3>{section.title}</h3>
+                          <span className="card-meta">{checks.length} checks</span>
+                        </div>
+                        <div className="card-badges">
+                          <span className={`pill ${allPassed ? 'green' : 'red'}`}>
+                            {allPassed ? 'ALL PASSED' : `${checks.filter(c => !c.passed).length} FAILED`}
+                          </span>
+                          <span className="chevron">{isOpen ? '\u25B2' : '\u25BC'}</span>
+                        </div>
+                      </div>
+
+                      {isOpen && (
+                        <div className="card-body">
+                          {checks.map((check, i) => (
+                            <div key={i} className={`check-row ${check.passed ? '' : 'check-fail'}`}>
+                              <div className="check-header">
+                                <span className={`check-badge ${check.passed ? 'pass' : 'fail'}`}>
+                                  {check.passed ? 'PASS' : 'FAIL'}
+                                </span>
+                                <span className="check-name">{check.name}</span>
+                              </div>
+                              <div className="check-stats">
+                                {Object.entries(check)
+                                  .filter(([k, v]) => !['name', 'passed', 'mismatches', 'conflict_samples',
+                                    'contradiction_samples', 'samples', 'outlier_samples', 'invalid_samples'].includes(k)
+                                    && (typeof v === 'number' || typeof v === 'string'))
+                                  .map(([k, v]) => (
+                                    <span key={k} className="check-stat">
+                                      <strong>{k.replace(/_/g, ' ')}:</strong> {typeof v === 'number' && v > 999 ? v.toLocaleString() : v}
+                                    </span>
+                                  ))}
+                              </div>
+
+                              {(check.mismatches?.length > 0 || check.conflict_samples?.length > 0 ||
+                                check.contradiction_samples?.length > 0 || check.samples?.length > 0 ||
+                                check.outlier_samples?.length > 0 || check.invalid_samples?.length > 0) && (
+                                <div className="check-samples">
+                                  {(check.mismatches || check.conflict_samples || check.contradiction_samples ||
+                                    check.samples || check.outlier_samples || check.invalid_samples || [])
+                                    .slice(0, 5)
+                                    .map((s, j) => (
+                                      <div key={j} className="sample-row">
+                                        {Object.entries(s).map(([k, v]) => (
+                                          <span key={k}>
+                                            <strong>{k}:</strong> {Array.isArray(v) ? v.join(', ') : String(v)}
+                                          </span>
+                                        ))}
+                                      </div>
+                                    ))}
+                                </div>
+                              )}
+                            </div>
+                          ))}
+                        </div>
                       )}
                     </div>
-                  )}
-                </div>
-              )
-            })}
-          </div>
-        </>
+                  )
+                })}
+              </div>
+            </>
+          )}
+        </div>
       )}
+
+      {/* ─── Tab: Round-Trip ─── */}
+      {activeTab === 'roundtrip' && (
+        <div className="tab-content">
+          <div className="section-header">
+            <div>
+              <h2>Round-Trip Proof</h2>
+              <p className="muted">Generates clean data, corrupts it with real error patterns, runs the pipeline, and verifies every recovered row matches the original.</p>
+            </div>
+            <button className="btn primary" disabled={rtRunning} onClick={handleRoundtrip}>
+              {rtRunning ? <><span className="btn-spinner" /> Testing...</> : 'Run Round-Trip Test'}
+            </button>
+          </div>
+
+          {rtRunning && <LoadingState text="Generating clean data, corrupting it, running pipeline, comparing..." />}
+          {rtError && <div className="banner err">{rtError}</div>}
+
+          {rtResult && (
+            <>
+              <div className="kpi-row">
+                <KPI value={`${rtResult.summary.overall_accuracy}%`} label="Cell Accuracy" accent={rtResult.summary.all_passed ? 'green' : 'red'} />
+                <KPI value={`${rtResult.summary.tables_passed}/${rtResult.summary.tables_total}`} label="Tables Passed" />
+                <KPI value={rtResult.summary.total_cells_compared.toLocaleString()} label="Cells Compared" />
+                <KPI value={rtResult.summary.total_phantom_keys} label="Phantom Keys" accent={rtResult.summary.total_phantom_keys > 0 ? 'red' : undefined} />
+              </div>
+
+              <p className="info-line">Pipeline converged in <strong>{rtResult.iterations}</strong> iterations</p>
+
+              <div className="card-list">
+                {Object.entries(rtResult.tables).map(([key, t]) => {
+                  const isOpen = rtExpanded === key
+                  return (
+                    <div key={key} className="card">
+                      <div className="card-header" onClick={() => setRtExpanded(isOpen ? null : key)}>
+                        <div className="card-title-row">
+                          <h3>{t.label}</h3>
+                          <span className="card-meta">
+                            {t.clean_rows} clean \u2192 {t.corrupted_rows} corrupted \u2192 {t.db_rows} recovered
+                          </span>
+                        </div>
+                        <div className="card-badges">
+                          <span className={`accuracy-pill ${t.cell_accuracy >= 99 ? 'high' : t.cell_accuracy >= 90 ? 'med' : 'low'}`}>
+                            {t.cell_accuracy}%
+                          </span>
+                          <span className={`pill ${t.phantom_keys === 0 ? 'green' : 'red'}`}>
+                            {t.phantom_keys === 0 ? 'No phantoms' : `${t.phantom_keys} phantom keys`}
+                          </span>
+                          <span className={`pill ${t.passed ? 'green' : 'red'}`}>
+                            {t.passed ? 'PASSED' : 'FAILED'}
+                          </span>
+                          <span className="chevron">{isOpen ? '\u25B2' : '\u25BC'}</span>
+                        </div>
+                      </div>
+
+                      {isOpen && (
+                        <div className="card-body">
+                          <div className="stat-grid">
+                            <div><span className="stat-label">Clean rows</span><span className="stat-val">{t.clean_rows}</span></div>
+                            <div><span className="stat-label">Corrupted rows</span><span className="stat-val">{t.corrupted_rows}</span></div>
+                            <div><span className="stat-label">DB rows</span><span className="stat-val">{t.db_rows}</span></div>
+                            <div><span className="stat-label">Clean keys</span><span className="stat-val">{t.clean_keys}</span></div>
+                            <div><span className="stat-label">DB keys</span><span className="stat-val">{t.db_keys}</span></div>
+                            <div><span className="stat-label">Overlap keys</span><span className="stat-val">{t.overlap_keys}</span></div>
+                            <div><span className="stat-label">Recovery rate</span><span className="stat-val">{t.recovery_rate}%</span></div>
+                            <div><span className="stat-label">Phantom keys</span><span className="stat-val">{t.phantom_keys}</span></div>
+                          </div>
+
+                          <AccuracyBar pct={t.cell_accuracy} label={`${t.matching_cells.toLocaleString()} / ${t.total_cells.toLocaleString()} cells match original`} />
+
+                          {t.phantom_samples?.length > 0 && (
+                            <div className="check-samples">
+                              <strong>Phantom key samples:</strong> {t.phantom_samples.join(', ')}
+                            </div>
+                          )}
+
+                          {t.mismatches?.length > 0 && (
+                            <div className="subsection">
+                              <h4>Mismatches <span className="muted">({t.wrong_cells} cells)</span></h4>
+                              <div className="tbl-wrap">
+                                <table className="tbl">
+                                  <thead>
+                                    <tr><th>Key</th><th>Field</th><th>Original</th><th>DB</th></tr>
+                                  </thead>
+                                  <tbody>
+                                    {t.mismatches.map((m, i) => (
+                                      <tr key={i}>
+                                        <td>{m.key}</td>
+                                        <td><code>{m.field}</code></td>
+                                        <td className="cell-expected">{m.clean || '\u2205'}</td>
+                                        <td className="cell-got">{m.db || '\u2205'}</td>
+                                      </tr>
+                                    ))}
+                                  </tbody>
+                                </table>
+                              </div>
+                            </div>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  )
+                })}
+              </div>
+            </>
+          )}
+        </div>
+      )}
+      {/* ─── Tab: Clinic Harmonization ─── */}
+      {activeTab === 'clinic' && (
+        <div className="tab-content">
+          <div className="section-header">
+            <div>
+              <h2>Multi-Clinic Harmonization</h2>
+              <p className="muted">Ingests data from 4 clinics with heterogeneous schemas (different headers, no headers, PDF). Uses content-based heuristics to infer column mappings.</p>
+            </div>
+            <button className="btn primary" disabled={chRunning} onClick={handleClinicHarmonize}>
+              {chRunning ? <><span className="btn-spinner" /> Processing...</> : 'Run Harmonization'}
+            </button>
+          </div>
+
+          {chRunning && <LoadingState text="Scanning clinic files, inferring schemas, normalizing data..." />}
+          {chError && <div className="banner err">{chError}</div>}
+
+          {chResult && (
+            <>
+              <div className="kpi-row">
+                <KPI value={chResult.summary.total_files} label="Files Processed" />
+                <KPI value={chResult.summary.total_rows_inserted.toLocaleString()} label="Rows Inserted" accent="green" />
+                <KPI value={chResult.summary.total_rows_failed.toLocaleString()} label="Rows Failed" accent={chResult.summary.total_rows_failed > 0 ? 'red' : undefined} />
+                <KPI value={Object.keys(chResult.clinics || {}).length} label="Clinics" />
+              </div>
+
+              {chResult.summary.low_confidence_alerts?.length > 0 && (
+                <div className="banner warn">
+                  {chResult.summary.low_confidence_alerts.map((a, i) => <div key={i}>{a}</div>)}
+                </div>
+              )}
+
+              <div className="card-list">
+                {Object.entries(chResult.clinics || {}).map(([clinicName, files]) => {
+                  const isOpen = chExpanded === clinicName
+                  const totalInserted = Object.values(files).reduce((s, f) => s + (f.rows_inserted || 0), 0)
+                  const totalFailed = Object.values(files).reduce((s, f) => s + (f.rows_failed || 0), 0)
+                  const fileCount = Object.keys(files).length
+
+                  return (
+                    <div key={clinicName} className="card">
+                      <div className="card-header" onClick={() => setChExpanded(isOpen ? null : clinicName)}>
+                        <div className="card-title-row">
+                          <h3>{clinicName.replace('_', ' ').replace(/\b\w/g, c => c.toUpperCase())}</h3>
+                          <span className="card-meta">{fileCount} files</span>
+                        </div>
+                        <div className="card-badges">
+                          <span className="pill green">{totalInserted.toLocaleString()} inserted</span>
+                          {totalFailed > 0 && <span className="pill red">{totalFailed.toLocaleString()} failed</span>}
+                          <span className="chevron">{isOpen ? '\u25B2' : '\u25BC'}</span>
+                        </div>
+                      </div>
+
+                      {isOpen && (
+                        <div className="card-body">
+                          {Object.entries(files).map(([dtype, f]) => (
+                            <div key={dtype} className={`check-row ${f.status === 'ok' ? '' : 'check-fail'}`}>
+                              <div className="check-header">
+                                <span className={`check-badge ${f.status === 'ok' ? 'pass' : 'fail'}`}>
+                                  {f.status === 'ok' ? 'OK' : f.status?.toUpperCase()}
+                                </span>
+                                <span className="check-name">{f.filename}</span>
+                                {f.method && <span className={`tag ${f.method === 'alias' ? 'green' : 'blue'}`}>{f.method}</span>}
+                                {f.table && <span className="tag">{TABLE_LABELS[f.table] || f.table}</span>}
+                              </div>
+                              <div className="check-stats">
+                                <span className="check-stat"><strong>inserted:</strong> {(f.rows_inserted || 0).toLocaleString()}</span>
+                                {f.rows_failed > 0 && <span className="check-stat txt-red"><strong>failed:</strong> {f.rows_failed}</span>}
+                                <span className="check-stat"><strong>confidence:</strong> {(f.mapping_confidence * 100).toFixed(0)}%</span>
+                              </div>
+                              {f.alerts?.length > 0 && (
+                                <div className="check-samples">
+                                  {f.alerts.map((a, i) => <div key={i}>{a}</div>)}
+                                </div>
+                              )}
+                              {f.unmapped_columns?.length > 0 && (
+                                <div className="check-samples">
+                                  <strong>Unmapped:</strong> {f.unmapped_columns.join(', ')}
+                                </div>
+                              )}
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  )
+                })}
+              </div>
+            </>
+          )}
+        </div>
+      )}
+    </div>
+  )
+}
+
+/* ─── Shared sub-components ─── */
+
+function KPI({ value, label, accent }) {
+  return (
+    <div className={`kpi ${accent ? `kpi-${accent}` : ''}`}>
+      <span className="kpi-value">{value}</span>
+      <span className="kpi-label">{label}</span>
+    </div>
+  )
+}
+
+function AccuracyBar({ pct, label }) {
+  return (
+    <div className="accuracy-bar-wrap">
+      <div className="accuracy-track">
+        <div className="accuracy-fill" style={{ width: `${pct}%` }} />
+      </div>
+      <span className="accuracy-label">{label}</span>
+    </div>
+  )
+}
+
+function DataTable({ rows, variant }) {
+  if (!rows?.length) return null
+  const cols = Object.keys(rows[0])
+  return (
+    <div className="tbl-wrap">
+      <table className={`tbl ${variant === 'error' ? 'tbl-error' : ''}`}>
+        <thead>
+          <tr>{cols.map(k => <th key={k}>{k}</th>)}</tr>
+        </thead>
+        <tbody>
+          {rows.map((row, i) => (
+            <tr key={i}>
+              {cols.map((k, j) => <td key={j}>{row[k] ?? ''}</td>)}
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  )
+}
+
+function LoadingState({ text }) {
+  return (
+    <div className="loading-state">
+      <div className="loader" />
+      <p>{text}</p>
     </div>
   )
 }

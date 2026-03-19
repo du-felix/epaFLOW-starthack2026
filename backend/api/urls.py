@@ -9,4 +9,5 @@ urlpatterns = [
     path('stats/', views.db_stats),
     path('cross-validate/', views.run_cross_validation),
     path('roundtrip/', views.run_roundtrip_test),
+    path('clinic-harmonize/', views.run_clinic_harmonization),
 ]

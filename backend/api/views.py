@@ -56,6 +56,14 @@ def run_roundtrip_test(request):
     return Response(results)
 
 
+@api_view(['POST'])
+def run_clinic_harmonization(request):
+    """Run the clinic harmonization pipeline across all split clinic files."""
+    from .ingestion.clinic_pipeline import run_clinic_harmonization as execute
+    results = execute()
+    return Response(results)
+
+
 @api_view(['GET'])
 def db_stats(request):
     """Return row counts and sample data for each table."""

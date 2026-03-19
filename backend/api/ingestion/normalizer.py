@@ -55,9 +55,12 @@ def parse_id(v):
     s = strip_special(str(v))
     if s is None:
         return None
-    # Strip common prefixes
-    s = re.sub(r'^(?:case|pat(?:ient)?(?:nr|_id)?|pid)[-_]?',
-               '', s, flags=re.IGNORECASE).strip()
+    # Strip common prefixes (iteratively for compound prefixes like PATCASE)
+    prev = None
+    while prev != s:
+        prev = s
+        s = re.sub(r'^(?:patcase|case|pat(?:ient)?(?:nr|_id)?|pid|enc|id|pa|c)[-_]?',
+                   '', s, count=1, flags=re.IGNORECASE).strip()
     # Take only the first number group (strips -01 suffix)
     m = re.match(r'^0*(\d+)', s)
     if m:
