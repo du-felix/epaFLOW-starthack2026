@@ -1,0 +1,34 @@
+const API_URL = 'http://localhost:8000/api'
+
+async function request(path, options = {}) {
+  const res = await fetch(`${API_URL}${path}`, options)
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ error: res.statusText }))
+    throw new Error(err.error || err.detail || res.statusText)
+  }
+  return res.json()
+}
+
+export async function healthCheck() {
+  return request('/health/')
+}
+
+export async function runPipeline() {
+  return request('/pipeline/', { method: 'POST' })
+}
+
+export async function runVerification() {
+  return request('/verify/', { method: 'POST' })
+}
+
+export async function getStats() {
+  return request('/stats/')
+}
+
+export async function runCrossValidation() {
+  return request('/cross-validate/', { method: 'POST' })
+}
+
+export async function runRoundtripTest() {
+  return request('/roundtrip/', { method: 'POST' })
+}
