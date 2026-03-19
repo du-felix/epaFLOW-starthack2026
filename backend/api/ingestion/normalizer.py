@@ -3,6 +3,13 @@ import re
 
 import pandas as pd
 
+# Fields that require date normalization — used by normalize_dataframe
+DATE_FIELDS = frozenset({
+    'timestamp', 'specimen_datetime', 'admission_date', 'discharge_date',
+    'admission_datetime', 'discharge_datetime', 'order_start_datetime',
+    'order_stop_datetime', 'administration_datetime', 'report_date',
+})
+
 NULL_STRINGS = frozenset({
     '', 'nan', 'none', 'null', 'missing', 'unknown', 'unknow',
     'n/a', 'na', '-', '--', '?', ' ',
@@ -394,3 +401,94 @@ def normalize_row(row, mapping, table_config):
         is_valid = True
 
     return result, is_valid, issues
+
+
+def _parse_patient_id(v):
+    """patient_id variant: try numeric parse first, fall back to stripped string."""
+    val = parse_id(v)
+    if val is not None:
+        return str(val)
+    return strip_special(v) if v is not None else None
+
+
+def normalize_dataframe(df, mapping, table_config):
+    """Column-wise vectorized normalization — much faster than iterrows.
+
+    Processes each mapped field as a full pandas Series with .map(),
+    avoiding the per-row pandas Series construction overhead of iterrows.
+
+    Returns list of (normalized_dict, issues) — same contract as normalize_row.
+    """
+    key_field = table_config['key']
+    result_cols = {}
+
+    for src_col, model_field in mapping.items():
+        if src_col not in df.columns:
+            continue
+        series = df[src_col]
+
+        if model_field == 'case_id':
+            result_cols[model_field] = series.map(parse_id)
+        elif model_field == 'patient_id':
+            result_cols[model_field] = series.map(_parse_patient_id)
+        elif model_field in DATE_FIELDS:
+            result_cols[model_field] = series.map(normalize_date)
+        elif model_field.endswith('_flag'):
+            result_cols[model_field] = series.map(normalize_flag)
+        elif model_field == 'gender':
+            result_cols[model_field] = series.map(normalize_gender)
+        else:
+            result_cols[model_field] = series.map(
+                lambda v: strip_special(v) if not is_null(v) else None
+            )
+
+    if not result_cols:
+        return []
+
+    norm_df = pd.DataFrame(result_cols, index=df.index)
+
+    # Derive case_id from encounter_id/order_id when not directly mapped
+    if 'case_id' not in norm_df.columns or norm_df['case_id'].isna().all():
+        for enc_col in ('encounter_id', 'order_id'):
+            if enc_col in norm_df.columns:
+                def _derive_case(v):
+                    if v is None:
+                        return None
+                    m = re.search(r'ENC[-_]?(\d+)', str(v), re.IGNORECASE)
+                    if m:
+                        try:
+                            return int(m.group(1).lstrip('0') or '0')
+                        except (ValueError, TypeError):
+                            pass
+                    return None
+                derived = norm_df[enc_col].map(_derive_case)
+                if 'case_id' not in norm_df.columns:
+                    norm_df['case_id'] = derived
+                else:
+                    norm_df['case_id'] = norm_df['case_id'].where(
+                        norm_df['case_id'].notna(), derived
+                    )
+                break
+
+    # Determine key validity per row
+    if key_field in norm_df.columns:
+        key_col = norm_df[key_field]
+        valid = key_col.map(
+            lambda v: v is not None
+            and not (isinstance(v, float) and pd.isna(v))
+            and str(v).strip() not in ('', 'None')
+        )
+    else:
+        valid = pd.Series(False, index=norm_df.index)
+
+    records = norm_df.to_dict('records')
+    valid_list = valid.tolist()
+
+    return [
+        (
+            {k: (None if isinstance(v, float) and pd.isna(v) else v)
+             for k, v in rec.items()},
+            [] if ok else [f'missing {key_field}'],
+        )
+        for rec, ok in zip(records, valid_list)
+    ]

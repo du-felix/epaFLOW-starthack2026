@@ -8,16 +8,58 @@ Workflow:
 
 The old DB-insertion pipeline is preserved in pipeline_db.py.
 """
+import functools
 import os
 import re
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor, as_completed
 
 from django.apps import apps
 from django.conf import settings
 
-from .normalizer import normalize_row, is_null, parse_id
+from .normalizer import normalize_row, normalize_dataframe, DATE_FIELDS, is_null, parse_id
 from .reader import read_file
 from .schema import TABLES, map_columns, detect_table
+
+
+# ---------------------------------------------------------------------------
+# Cached model metadata — computed once per model class, reused every call
+# ---------------------------------------------------------------------------
+
+@functools.lru_cache(maxsize=32)
+def _cached_model_fields(model_label):
+    Model = apps.get_model(*model_label.split('.'))
+    return tuple(f.name for f in Model._meta.get_fields()
+                 if f.name != 'id' and hasattr(f, 'column'))
+
+
+@functools.lru_cache(maxsize=32)
+def _cached_nullable_fields(model_label):
+    Model = apps.get_model(*model_label.split('.'))
+    return frozenset(f.name for f in Model._meta.get_fields()
+                     if hasattr(f, 'null') and f.null)
+
+
+@functools.lru_cache(maxsize=32)
+def _cached_field_types(model_label):
+    """Returns {field_name: 'datetime'|'int'|'str'} for fast dispatch."""
+    from django.db import models as djm
+    Model = apps.get_model(*model_label.split('.'))
+    out = {}
+    for f in Model._meta.get_fields():
+        if f.name == 'id' or not hasattr(f, 'column'):
+            continue
+        if isinstance(f, djm.DateTimeField):
+            out[f.name] = 'datetime'
+        elif isinstance(f, (djm.BigIntegerField, djm.IntegerField, djm.SmallIntegerField)):
+            out[f.name] = 'int'
+        else:
+            out[f.name] = 'str'
+    return out
+
+
+def _mlabel(Model):
+    return f'{Model._meta.app_label}.{Model._meta.model_name}'
 
 SOURCE_DIR = os.path.join(settings.BASE_DIR.parent, 'source')
 CLEAN_DIR = os.path.join(SOURCE_DIR, 'Endtestdaten_ohne_Fehler_ einheitliche ID')
@@ -63,15 +105,23 @@ def run_pipeline():
     """Normalize all error files and flag data issues. No database writes."""
     results = {'tables': {}, 'status': 'running'}
 
-    # 1. Normalize all error files → rows per table, with per-file tracking
-    all_rows = {}   # table_name → [(normalized, flags, source_file), ...]
+    # 1. Normalize all error files in parallel — independent I/O + CPU work
+    tasks = [
+        (filename, table_name, os.path.join(ERROR_DIR, filename))
+        for filename, table_name in ERROR_FILES.items()
+        if os.path.exists(os.path.join(ERROR_DIR, filename))
+    ]
 
-    for filename, table_name in ERROR_FILES.items():
-        path = os.path.join(ERROR_DIR, filename)
-        if not os.path.exists(path):
-            continue
-        rows_with_flags = _normalize_and_flag_file(path, table_name, filename)
-        all_rows.setdefault(table_name, []).extend(rows_with_flags)
+    all_rows = {}
+    with ThreadPoolExecutor(max_workers=min(len(tasks), 8)) as pool:
+        future_map = {
+            pool.submit(_normalize_and_flag_file, path, table_name, filename): (filename, table_name)
+            for filename, table_name, path in tasks
+        }
+        for future in as_completed(future_map):
+            filename, table_name = future_map[future]
+            rows_with_flags = future.result()
+            all_rows.setdefault(table_name, []).extend(rows_with_flags)
 
     # 2. Cross-row flagging: duplicates, KB conflicts, consensus checks
     for table_name, rows in all_rows.items():
@@ -173,59 +223,53 @@ def _normalize_and_flag_file(path, table_name, filename):
     if not mapping:
         return []
 
+    # Vectorized normalization (column-wise) — then flag per row
+    norm_rows = normalize_dataframe(df, mapping, config)
+
+    # Pre-compute sets for O(1) lookup in the flagging loop
+    date_mapped = frozenset(
+        (src, mf) for src, mf in mapping.items() if mf in DATE_FIELDS
+    )
+    # Column-major dict for O(1) raw-value access (avoids iterrows overhead)
+    raw_cols = {col: df[col].tolist() for col in df.columns}
+
     rows = []
-    for idx, row in df.iterrows():
-        normalized, is_valid, issues = normalize_row(row.to_dict(), mapping, config)
+    for i, (normalized, issues) in enumerate(norm_rows):
         flags = []
 
-        # Flag: missing mandatory key
-        if not is_valid:
-            for iss in issues:
-                flags.append({
-                    'severity': FLAG_ERROR,
-                    'type': 'missing_key',
-                    'detail': iss,
-                })
+        # missing mandatory key
+        for iss in issues:
+            flags.append({'severity': FLAG_ERROR, 'type': 'missing_key', 'detail': iss})
 
-        # Flag: null fields that shouldn't be (detect high-null rows)
-        non_null_count = sum(1 for v in normalized.values()
-                            if v is not None and str(v).strip())
-        total_fields = len(normalized)
-        if total_fields > 0 and non_null_count < total_fields * 0.3:
+        # sparse row
+        non_null = sum(1 for v in normalized.values() if v is not None and str(v).strip())
+        total_f = len(normalized)
+        if total_f > 0 and non_null < total_f * 0.3:
             flags.append({
                 'severity': FLAG_WARNING,
                 'type': 'sparse_row',
-                'detail': f'Only {non_null_count}/{total_fields} fields have values',
+                'detail': f'Only {non_null}/{total_f} fields have values',
             })
 
-        # Flag: date parse failures (original had value but normalized to None)
-        date_fields = [f for f in mapping.values()
-                       if f in ('timestamp', 'specimen_datetime', 'admission_date',
-                                'discharge_date', 'admission_datetime',
-                                'discharge_datetime', 'order_start_datetime',
-                                'order_stop_datetime', 'administration_datetime',
-                                'report_date')]
-        for src_col, model_field in mapping.items():
-            if model_field in date_fields:
-                raw = row.get(src_col)
-                if raw is not None and str(raw).strip() and normalized.get(model_field) is None:
-                    flags.append({
-                        'severity': FLAG_WARNING,
-                        'type': 'date_parse_fail',
-                        'detail': f'{model_field}: could not parse "{str(raw)[:40]}"',
-                    })
+        # date parse failures
+        for src_col, model_field in date_mapped:
+            raw = raw_cols[src_col][i]
+            if raw is not None and str(raw).strip() and normalized.get(model_field) is None:
+                flags.append({
+                    'severity': FLAG_WARNING,
+                    'type': 'date_parse_fail',
+                    'detail': f'{model_field}: could not parse "{str(raw)[:40]}"',
+                })
 
-        # Flag: numeric parse issues
+        # special char corruption
         for src_col, model_field in mapping.items():
-            raw = row.get(src_col)
+            raw = raw_cols[src_col][i]
             if raw is None:
                 continue
             raw_s = str(raw).strip()
-            if not raw_s:
-                continue
-            norm_v = normalized.get(model_field)
-            # If raw looks numeric but normalized to None (special char corruption)
-            if norm_v is None and re.match(r'^[\d.,\-]+[^\d.,\-]', raw_s):
+            if raw_s and normalized.get(model_field) is None and re.match(
+                r'^[\d.,\-]+[^\d.,\-]', raw_s
+            ):
                 flags.append({
                     'severity': FLAG_INFO,
                     'type': 'special_char_cleaned',
@@ -377,11 +421,7 @@ def _normalize_file(path, table_name):
     if not mapping:
         return []
 
-    rows = []
-    for _, row in df.iterrows():
-        normalized, is_valid, issues = normalize_row(row.to_dict(), mapping, config)
-        rows.append((normalized, issues))
-    return rows
+    return normalize_dataframe(df, mapping, config)
 
 
 def _get_existing_keys(Model, key_field):
@@ -402,44 +442,37 @@ def _get_existing_keys(Model, key_field):
 
 
 def _get_model_fields(Model):
-    """Get list of model field names (excluding id)."""
-    return [f.name for f in Model._meta.get_fields()
-            if f.name != 'id' and hasattr(f, 'column')]
+    """Cached list of model field names (excluding id)."""
+    return list(_cached_model_fields(_mlabel(Model)))
 
 
 def _build_kwargs(normalized, Model):
-    """Build Django model kwargs from normalized dict.
-
-    Only includes fields that exist on the model.
-    Handles DateTimeField (timezone-aware) and IntegerField parsing.
-    """
-    from django.db import models
+    """Build Django model kwargs — uses cached metadata, no per-call introspection."""
     from django.utils import timezone
+    from django.utils.dateparse import parse_datetime
 
-    model_fields = {f.name for f in Model._meta.get_fields()
-                    if f.name != 'id' and hasattr(f, 'column')}
-    field_types = {f.name: f for f in Model._meta.get_fields()
-                   if f.name != 'id' and hasattr(f, 'column')}
+    label = _mlabel(Model)
+    model_fields = set(_cached_model_fields(label))
+    nullable = _cached_nullable_fields(label)
+    ftypes = _cached_field_types(label)
 
     kwargs = {}
     for field_name, value in normalized.items():
         if field_name not in model_fields:
             continue
         if value is None:
-            kwargs[field_name] = None if _field_is_nullable(Model, field_name) else ''
+            kwargs[field_name] = None if field_name in nullable else ''
             continue
-
-        field = field_types.get(field_name)
-        if field and isinstance(field, models.DateTimeField):
+        ftype = ftypes.get(field_name, 'str')
+        if ftype == 'datetime':
             try:
-                from django.utils.dateparse import parse_datetime
                 dt = parse_datetime(str(value).replace(' ', 'T', 1))
                 if dt and dt.tzinfo is None:
                     dt = timezone.make_aware(dt)
                 kwargs[field_name] = dt
             except Exception:
                 kwargs[field_name] = None
-        elif field and isinstance(field, (models.BigIntegerField, models.IntegerField, models.SmallIntegerField)):
+        elif ftype == 'int':
             try:
                 kwargs[field_name] = int(float(str(value)))
             except (ValueError, TypeError):
@@ -451,12 +484,8 @@ def _build_kwargs(normalized, Model):
 
 
 def _field_is_nullable(Model, field_name):
-    """Check if a model field allows null."""
-    try:
-        field = Model._meta.get_field(field_name)
-        return field.null
-    except Exception:
-        return False
+    """Cached nullable check."""
+    return field_name in _cached_nullable_fields(_mlabel(Model))
 
 
 # ---------------------------------------------------------------------------
@@ -476,17 +505,15 @@ def _process_clean_file(path, table_name):
     if not mapping:
         return 0
 
-    objects = []
-    for _, row in df.iterrows():
-        normalized, is_valid, _ = normalize_row(row.to_dict(), mapping, config)
-        if not is_valid:
-            continue
-        kwargs = _build_kwargs(normalized, Model)
-        if kwargs:
-            objects.append(Model(**kwargs))
-
+    objects = [
+        Model(**kw)
+        for normalized, issues in normalize_dataframe(df, mapping, config)
+        if not issues
+        for kw in [_build_kwargs(normalized, Model)]
+        if kw
+    ]
     if objects:
-        Model.objects.bulk_create(objects, batch_size=500)
+        Model.objects.bulk_create(objects, batch_size=1000)
     return len(objects)
 
 
@@ -497,23 +524,31 @@ def run_verification():
         Model = apps.get_model('api', config['model'])
         Model.objects.all().delete()
 
-    # 2. Insert clean files only
+    # 2. Insert clean files in parallel
+    clean_tasks = [
+        (filename, table_name, os.path.join(CLEAN_DIR, filename))
+        for filename, table_name in CLEAN_FILES.items()
+        if os.path.exists(os.path.join(CLEAN_DIR, filename))
+    ]
     inserted = {}
-    for filename, table_name in CLEAN_FILES.items():
-        path = os.path.join(CLEAN_DIR, filename)
-        if not os.path.exists(path):
-            continue
-        count = _process_clean_file(path, table_name)
-        inserted[table_name] = count
+    with ThreadPoolExecutor(max_workers=min(len(clean_tasks), 6)) as pool:
+        fut_map = {
+            pool.submit(_process_clean_file, path, tname): (fname, tname)
+            for fname, tname, path in clean_tasks
+        }
+        for fut in as_completed(fut_map):
+            _, tname = fut_map[fut]
+            inserted[tname] = fut.result()
 
-    # 3. Compare DB against source files
+    # 3. Compare DB against source files in parallel (read-only)
     results = []
-    for filename, table_name in CLEAN_FILES.items():
-        path = os.path.join(CLEAN_DIR, filename)
-        if not os.path.exists(path):
-            continue
-        res = _verify_table(path, filename, table_name, inserted.get(table_name, 0))
-        results.append(res)
+    with ThreadPoolExecutor(max_workers=min(len(clean_tasks), 6)) as pool:
+        fut_map = {
+            pool.submit(_verify_table, path, fname, tname, inserted.get(tname, 0)): fname
+            for fname, tname, path in clean_tasks
+        }
+        for fut in as_completed(fut_map):
+            results.append(fut.result())
 
     return results
 
@@ -533,9 +568,8 @@ def _verify_table(path, filename, table_name, rows_inserted):
         }
 
     source_rows = {}
-    for _, row in df.iterrows():
-        normalized, is_valid, _ = normalize_row(row.to_dict(), mapping, config)
-        if not is_valid:
+    for normalized, issues in normalize_dataframe(df, mapping, config):
+        if issues:
             continue
         key_val = normalized.get(key_field)
         if key_val is None:
@@ -802,9 +836,8 @@ def _validate_ground_truth():
             continue
 
         clean_rows = {}
-        for _, row in df.iterrows():
-            normalized, is_valid, _ = normalize_row(row.to_dict(), mapping, config)
-            if not is_valid:
+        for normalized, issues in normalize_dataframe(df, mapping, config):
+            if issues:
                 continue
             kv = normalized.get(key_field)
             if kv is None:
@@ -1167,9 +1200,8 @@ def run_accuracy_test():
             continue
 
         rows = {}
-        for _, row in df.iterrows():
-            normalized, is_valid, _ = normalize_row(row.to_dict(), mapping, config)
-            if not is_valid:
+        for normalized, issues in normalize_dataframe(df, mapping, config):
+            if issues:
                 continue
             kv = normalized.get(config['key'])
             if kv is None:

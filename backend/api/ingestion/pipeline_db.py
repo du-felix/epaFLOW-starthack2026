@@ -13,15 +13,56 @@ Workflow:
    c. Convergence: two consecutive iterations with zero new inserts → stop
 4. All remaining pending rows = corrupted/unresolvable
 """
+import functools
 import os
 import re
+from concurrent.futures import ThreadPoolExecutor, as_completed
 
 from django.apps import apps
 from django.conf import settings
 
-from .normalizer import normalize_row, is_null, parse_id
+from .normalizer import normalize_dataframe, is_null, parse_id
 from .reader import read_file
 from .schema import TABLES, map_columns, detect_table
+
+
+# ---------------------------------------------------------------------------
+# Cached model metadata
+# ---------------------------------------------------------------------------
+
+@functools.lru_cache(maxsize=32)
+def _cached_model_fields(model_label):
+    Model = apps.get_model(*model_label.split('.'))
+    return tuple(f.name for f in Model._meta.get_fields()
+                 if f.name != 'id' and hasattr(f, 'column'))
+
+
+@functools.lru_cache(maxsize=32)
+def _cached_nullable_fields(model_label):
+    Model = apps.get_model(*model_label.split('.'))
+    return frozenset(f.name for f in Model._meta.get_fields()
+                     if hasattr(f, 'null') and f.null)
+
+
+@functools.lru_cache(maxsize=32)
+def _cached_field_types(model_label):
+    from django.db import models as djm
+    Model = apps.get_model(*model_label.split('.'))
+    out = {}
+    for f in Model._meta.get_fields():
+        if f.name == 'id' or not hasattr(f, 'column'):
+            continue
+        if isinstance(f, djm.DateTimeField):
+            out[f.name] = 'datetime'
+        elif isinstance(f, (djm.BigIntegerField, djm.IntegerField, djm.SmallIntegerField)):
+            out[f.name] = 'int'
+        else:
+            out[f.name] = 'str'
+    return out
+
+
+def _mlabel(Model):
+    return f'{Model._meta.app_label}.{Model._meta.model_name}'
 
 SOURCE_DIR = os.path.join(settings.BASE_DIR.parent, 'source')
 CLEAN_DIR = os.path.join(SOURCE_DIR, 'Endtestdaten_ohne_Fehler_ einheitliche ID')
@@ -66,15 +107,22 @@ def run_pipeline():
         Model = apps.get_model('api', config['model'])
         Model.objects.all().delete()
 
-    # 2. Normalize all error files → pending rows per table
+    # 2. Normalize all error files in parallel
+    tasks = [
+        (filename, table_name, os.path.join(ERROR_DIR, filename))
+        for filename, table_name in ERROR_FILES.items()
+        if os.path.exists(os.path.join(ERROR_DIR, filename))
+    ]
     pending = {}
-    for filename, table_name in ERROR_FILES.items():
-        path = os.path.join(ERROR_DIR, filename)
-        if not os.path.exists(path):
-            continue
-        _init_table_result(results, table_name)
-        rows = _normalize_file(path, table_name)
-        pending.setdefault(table_name, []).extend(rows)
+    with ThreadPoolExecutor(max_workers=min(len(tasks), 8)) as pool:
+        future_map = {
+            pool.submit(_normalize_file, path, table_name): (filename, table_name)
+            for filename, table_name, path in tasks
+        }
+        for future in as_completed(future_map):
+            filename, table_name = future_map[future]
+            _init_table_result(results, table_name)
+            pending.setdefault(table_name, []).extend(future.result())
 
     # Record total error rows (after all files for the table are loaded)
     for table_name in pending:
@@ -151,31 +199,31 @@ def _init_table_result(results, table_name):
 # Knowledge base: cross-table case_id ↔ patient_id mappings
 # ---------------------------------------------------------------------------
 
+def _query_kb_model(model_name):
+    Model = apps.get_model('api', model_name)
+    return list(Model.objects.values('case_id', 'patient_id').distinct())
+
+
 def _build_knowledge_base():
-    """Scan all DB tables to build case_id ↔ patient_id mappings."""
+    """Scan all DB tables to build case_id ↔ patient_id mappings (parallel)."""
     kb = {
-        'case_to_patient': {},   # case_id (int) → patient_id (str)
-        'patient_to_cases': {},  # patient_id (str) → set of case_ids (int)
+        'case_to_patient': {},
+        'patient_to_cases': {},
     }
-
-    # Tables that have both case_id and patient_id in their model
     tables_with_both = [
-        'ImportDeviceMotionData',
-        'ImportDevice1HzMotionData',
-        'ImportMedicationInpatientData',
-        'ImportNursingDailyReportsData',
+        'ImportDeviceMotionData', 'ImportDevice1HzMotionData',
+        'ImportMedicationInpatientData', 'ImportNursingDailyReportsData',
     ]
-
-    for model_name in tables_with_both:
-        Model = apps.get_model('api', model_name)
-        for row in Model.objects.values('case_id', 'patient_id').distinct():
-            cid = row.get('case_id')
-            pid = row.get('patient_id')
-            if cid and pid and str(pid).strip():
-                pid_str = str(pid).strip()
-                kb['case_to_patient'][cid] = pid_str
-                kb['patient_to_cases'].setdefault(pid_str, set()).add(cid)
-
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        futures = {pool.submit(_query_kb_model, n): n for n in tables_with_both}
+        for fut in as_completed(futures):
+            for row in fut.result():
+                cid = row.get('case_id')
+                pid = row.get('patient_id')
+                if cid and pid and str(pid).strip():
+                    pid_str = str(pid).strip()
+                    kb['case_to_patient'][cid] = pid_str
+                    kb['patient_to_cases'].setdefault(pid_str, set()).add(cid)
     return kb
 
 
@@ -269,6 +317,7 @@ def _process_singlerow(groups, Model, key_field, secondary_key, kb, existing_key
     inserted = 0
     pending = []
     corrupted = []
+    to_insert = []  # Deferred DB objects; KB/existing_keys updated inline
 
     for key_val, group in groups.items():
         if key_val in existing_keys:
@@ -288,7 +337,7 @@ def _process_singlerow(groups, Model, key_field, secondary_key, kb, existing_key
             if _is_kb_consistent(row, key_field, secondary_key, kb):
                 kwargs = _build_kwargs(row, Model)
                 if kwargs:
-                    Model(**kwargs).save()
+                    to_insert.append(Model(**kwargs))
                     inserted += 1
                     existing_keys.add(key_val)
                     _update_kb(kb, row)
@@ -303,7 +352,7 @@ def _process_singlerow(groups, Model, key_field, secondary_key, kb, existing_key
             if winner is not None:
                 kwargs = _build_kwargs(winner, Model)
                 if kwargs:
-                    Model(**kwargs).save()
+                    to_insert.append(Model(**kwargs))
                     inserted += 1
                     existing_keys.add(key_val)
                     _update_kb(kb, winner)
@@ -315,6 +364,8 @@ def _process_singlerow(groups, Model, key_field, secondary_key, kb, existing_key
                 # Can't decide → hold all for next iteration
                 pending.extend(group)
 
+    if to_insert:
+        Model.objects.bulk_create(to_insert, batch_size=1000)
     return inserted, pending, corrupted
 
 
@@ -430,6 +481,7 @@ def _process_multirow(groups, Model, key_field, secondary_key, kb, existing_keys
         return inserted, pending, corrupted
 
     # Has secondary key → check consistency within each group
+    to_insert = []  # Deferred DB objects; KB updated inline
     for key_val, group in groups.items():
         # Collect secondary key values in this group
         sec_vals = set()
@@ -446,11 +498,11 @@ def _process_multirow(groups, Model, key_field, secondary_key, kb, existing_keys
                 pending.extend(group)
                 continue
 
-            # KB consistent or unknown → insert all, update KB
+            # KB consistent or unknown → collect for bulk insert, update KB
             for normalized, issues in group:
                 kwargs = _build_kwargs(normalized, Model)
                 if kwargs:
-                    Model(**kwargs).save()
+                    to_insert.append(Model(**kwargs))
                     inserted += 1
                     _update_kb(kb, normalized)
                 else:
@@ -465,7 +517,7 @@ def _process_multirow(groups, Model, key_field, secondary_key, kb, existing_keys
                     if sv == known_sec or not sv:
                         kwargs = _build_kwargs(normalized, Model)
                         if kwargs:
-                            Model(**kwargs).save()
+                            to_insert.append(Model(**kwargs))
                             inserted += 1
                             _update_kb(kb, normalized)
                         else:
@@ -476,6 +528,8 @@ def _process_multirow(groups, Model, key_field, secondary_key, kb, existing_keys
                 # No KB info → hold all for later
                 pending.extend(group)
 
+    if to_insert:
+        Model.objects.bulk_create(to_insert, batch_size=1000)
     return inserted, pending, corrupted
 
 
@@ -639,11 +693,7 @@ def _normalize_file(path, table_name):
     if not mapping:
         return []
 
-    rows = []
-    for _, row in df.iterrows():
-        normalized, is_valid, issues = normalize_row(row.to_dict(), mapping, config)
-        rows.append((normalized, issues))
-    return rows
+    return normalize_dataframe(df, mapping, config)
 
 
 def _get_existing_keys(Model, key_field):
@@ -664,44 +714,37 @@ def _get_existing_keys(Model, key_field):
 
 
 def _get_model_fields(Model):
-    """Get list of model field names (excluding id)."""
-    return [f.name for f in Model._meta.get_fields()
-            if f.name != 'id' and hasattr(f, 'column')]
+    """Cached list of model field names (excluding id)."""
+    return list(_cached_model_fields(_mlabel(Model)))
 
 
 def _build_kwargs(normalized, Model):
-    """Build Django model kwargs from normalized dict.
-
-    Only includes fields that exist on the model.
-    Handles DateTimeField (timezone-aware) and IntegerField parsing.
-    """
-    from django.db import models
+    """Build Django model kwargs — cached metadata, no per-call introspection."""
     from django.utils import timezone
+    from django.utils.dateparse import parse_datetime
 
-    model_fields = {f.name for f in Model._meta.get_fields()
-                    if f.name != 'id' and hasattr(f, 'column')}
-    field_types = {f.name: f for f in Model._meta.get_fields()
-                   if f.name != 'id' and hasattr(f, 'column')}
+    label = _mlabel(Model)
+    model_fields = set(_cached_model_fields(label))
+    nullable = _cached_nullable_fields(label)
+    ftypes = _cached_field_types(label)
 
     kwargs = {}
     for field_name, value in normalized.items():
         if field_name not in model_fields:
             continue
         if value is None:
-            kwargs[field_name] = None if _field_is_nullable(Model, field_name) else ''
+            kwargs[field_name] = None if field_name in nullable else ''
             continue
-
-        field = field_types.get(field_name)
-        if field and isinstance(field, models.DateTimeField):
+        ftype = ftypes.get(field_name, 'str')
+        if ftype == 'datetime':
             try:
-                from django.utils.dateparse import parse_datetime
                 dt = parse_datetime(str(value).replace(' ', 'T', 1))
                 if dt and dt.tzinfo is None:
                     dt = timezone.make_aware(dt)
                 kwargs[field_name] = dt
             except Exception:
                 kwargs[field_name] = None
-        elif field and isinstance(field, (models.BigIntegerField, models.IntegerField, models.SmallIntegerField)):
+        elif ftype == 'int':
             try:
                 kwargs[field_name] = int(float(str(value)))
             except (ValueError, TypeError):
@@ -713,12 +756,8 @@ def _build_kwargs(normalized, Model):
 
 
 def _field_is_nullable(Model, field_name):
-    """Check if a model field allows null."""
-    try:
-        field = Model._meta.get_field(field_name)
-        return field.null
-    except Exception:
-        return False
+    """Cached nullable check."""
+    return field_name in _cached_nullable_fields(_mlabel(Model))
 
 
 # ---------------------------------------------------------------------------
@@ -738,11 +777,9 @@ def _process_clean_file(path, table_name):
     if not mapping:
         return 0
 
+    rows = normalize_dataframe(df, mapping, config)
     objects = []
-    for _, row in df.iterrows():
-        normalized, is_valid, _ = normalize_row(row.to_dict(), mapping, config)
-        if not is_valid:
-            continue
+    for normalized, issues in rows:
         kwargs = _build_kwargs(normalized, Model)
         if kwargs:
             objects.append(Model(**kwargs))
@@ -795,10 +832,7 @@ def _verify_table(path, filename, table_name, rows_inserted):
         }
 
     source_rows = {}
-    for _, row in df.iterrows():
-        normalized, is_valid, _ = normalize_row(row.to_dict(), mapping, config)
-        if not is_valid:
-            continue
+    for normalized, issues in normalize_dataframe(df, mapping, config):
         key_val = normalized.get(key_field)
         if key_val is None:
             continue
@@ -1064,10 +1098,7 @@ def _validate_ground_truth():
             continue
 
         clean_rows = {}
-        for _, row in df.iterrows():
-            normalized, is_valid, _ = normalize_row(row.to_dict(), mapping, config)
-            if not is_valid:
-                continue
+        for normalized, issues in normalize_dataframe(df, mapping, config):
             kv = normalized.get(key_field)
             if kv is None:
                 continue
@@ -1428,10 +1459,7 @@ def run_accuracy_test():
             continue
 
         rows = {}
-        for _, row in df.iterrows():
-            normalized, is_valid, _ = normalize_row(row.to_dict(), mapping, config)
-            if not is_valid:
-                continue
+        for normalized, issues in normalize_dataframe(df, mapping, config):
             kv = normalized.get(config['key'])
             if kv is None:
                 continue
