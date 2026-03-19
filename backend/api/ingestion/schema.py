@@ -386,6 +386,61 @@ TABLES = {
         },
         'fingerprint': {'nursing_note_free_text', 'nursingnote', 'shift', 'report_text'},
     },
+    'import_ac_data': {
+        'model': 'ImportAcData',
+        'key': 'case_id',
+        'multi_row': True,
+        'aliases': {
+            # ── Format 1: simple 9-col layout ──
+            'fallid': 'case_id',
+            'pid': 'patient_id',
+            'einschätzung': 'e0i001',
+            'aufnahme': 'e0i002',
+            'entlassund': 'e0i003',
+            'station': 'e0i004',
+            'account': 'e0i007',
+            'sid': 'e0i008',
+            'sid_value': 'e0i009',
+            # ── Format 3/4: German verbose headers (588 cols) ──
+            'einschidfall': 'case_id',
+            'fallnr (string)': 'case_id',
+            'aufndat': 'e0i002',
+            'aufnzeit': 'e0i003',
+            'entlassdat': 'e0i004',
+            'entlasszeit': 'e0i005',
+            'einschdat': 'e0i007',
+            'einschzeit': 'e0i008',
+            'faberffaabt (string)': 'e0i009',
+            'statbez (string)': 'e0i010',
+            'instrvers': 'e0i011',
+            'einschätzungstyp': 'e0i012',
+            'körpergröße': 'e0i013',
+            'körpergewicht': 'e0i014',
+            'ungewollter gewichtsverlust': 'e0i015',
+            'bmi': 'e0i021',
+            'alter': 'e0i043',
+            # ── Format 2: EPA code headers (433 cols) ──
+            'mandt': 'e0i001',
+            'patgeb': 'e0i070',
+            'patfal': 'case_id',
+            'patfoe': 'e0i074',
+            'patdoe': 'e0i075',
+            'patadt': 'e0i076',
+            'epa0001': 'e0i001',
+            'epa0003': 'e0i003',
+            'epa0007': 'e0i007',
+            'epa0002': 'e0i002',
+        },
+        'fingerprint': {
+            # Format 1
+            'fallid', 'einschätzung',
+            # Format 2
+            'epa0001', 'patfal', 'mandt',
+            # Format 3/4
+            'einschidfall', 'einschdat', 'instrvers', 'einschätzungstyp',
+            # Format 5 (encrypted) — detected via content-based fallback
+        },
+    },
 }
 
 
@@ -558,6 +613,20 @@ def _detect_table_from_content(df):
     if ncols <= 10 and datetime_cols >= 1 and not has_atc:
         # Small column count with timestamps - likely device motion
         return 'import_device_motion_data'
+
+    # epaAC: very wide tables (100+ columns) with mostly small integers 0-4
+    if ncols > 100:
+        small_int_cols = 0
+        for col in sample.columns:
+            vals = sample[col].dropna().astype(str).tolist()
+            try:
+                nums = [float(v) for v in vals if v.strip()]
+                if nums and all(0 <= n <= 10 and n == int(n) for n in nums):
+                    small_int_cols += 1
+            except (ValueError, TypeError):
+                pass
+        if small_int_cols > ncols * 0.3:
+            return 'import_ac_data'
 
     return None
 

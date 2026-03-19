@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { runPipeline, runVerification, runCrossValidation, runRoundtripTest, runClinicHarmonization, runAccuracyTest, getStats } from '../api'
+import { runPipeline, runVerification, runCrossValidation, runRoundtripTest, runClinicHarmonization, runAccuracyTest } from '../api'
 
 const TABLE_LABELS = {
   import_labs_data: 'Lab Results',
@@ -57,7 +57,6 @@ export default function Pipeline() {
 
   const [running, setRunning] = useState(false)
   const [result, setResult] = useState(null)
-  const [stats, setStats] = useState(null)
   const [error, setError] = useState('')
   const [expanded, setExpanded] = useState(null)
 
@@ -94,12 +93,9 @@ export default function Pipeline() {
     setRunning(true)
     setError('')
     setResult(null)
-    setStats(null)
     try {
       const res = await runPipeline()
       setResult(res)
-      const st = await getStats()
-      setStats(st)
     } catch (e) {
       setError(e.message)
     }
@@ -198,78 +194,125 @@ export default function Pipeline() {
         ))}
       </div>
 
-      {/* ─── Tab: Pipeline ─── */}
+      {/* ─── Tab: Pipeline (Normalize + Flag) ─── */}
       {activeTab === 'pipeline' && (
         <div className="tab-content">
           <div className="section-header">
             <div>
-              <h2>Full Pipeline</h2>
-              <p className="muted">Normalizes error files, inserts valid rows, then reconciles corrupted data iteratively against the DB.</p>
+              <h2>Normalize &amp; Flag</h2>
+              <p className="muted">Normalizes all error files and flags data quality issues. No database writes — inspect before importing.</p>
             </div>
             <button className="btn primary" disabled={running} onClick={handleRun}>
               {running ? <><span className="btn-spinner" /> Running...</> : 'Run Pipeline'}
             </button>
           </div>
 
-          {running && <LoadingState text="Processing all source files through the pipeline..." />}
+          {running && <LoadingState text="Normalizing files and detecting data issues..." />}
           {error && <div className="banner err">{error}</div>}
 
           {result && (
             <>
               <div className="kpi-row">
-                <KPI value={result.iterations} label="Iterations" />
-                <KPI value={Object.values(tables).reduce((s, t) => s + (t.error_rows_total || 0), 0).toLocaleString()} label="Total Error Rows" />
-                <KPI value={Object.values(tables).reduce((s, t) => s + (t.total_in_db || 0), 0).toLocaleString()} label="Inserted into DB" accent="green" />
-                <KPI value={Object.values(tables).reduce((s, t) => s + (t.corrupted_remaining || 0), 0).toLocaleString()} label="Unrecoverable" accent="red" />
+                <KPI value={(result.summary?.total_rows || 0).toLocaleString()} label="Total Rows" />
+                <KPI value={(result.summary?.clean_rows || 0).toLocaleString()} label="Clean" accent="green" />
+                <KPI value={(result.summary?.flagged_rows || 0).toLocaleString()} label="Flagged" accent="red" />
+                <KPI value={`${result.summary?.clean_pct || 0}%`} label="Clean Rate" accent={result.summary?.clean_pct >= 80 ? 'green' : 'yellow'} />
               </div>
 
               <div className="card-list">
-                {Object.entries(tables).map(([tableName, data]) => (
-                  <div key={tableName} className="card">
-                    <div className="card-header" onClick={() => setExpanded(expanded === tableName ? null : tableName)}>
-                      <div className="card-title-row">
-                        <h3>{TABLE_LABELS[tableName] || tableName}</h3>
-                        <span className="card-meta">{(data.total_in_db || 0).toLocaleString()} rows</span>
+                {Object.entries(tables).map(([tableName, data]) => {
+                  const isOpen = expanded === tableName
+                  return (
+                    <div key={tableName} className="card">
+                      <div className="card-header" onClick={() => setExpanded(isOpen ? null : tableName)}>
+                        <div className="card-title-row">
+                          <h3>{data.label || TABLE_LABELS[tableName] || tableName}</h3>
+                          <span className="card-meta">{(data.total_rows || 0).toLocaleString()} rows</span>
+                        </div>
+                        <div className="card-badges">
+                          <span className="pill green">{(data.clean_rows || 0).toLocaleString()} clean</span>
+                          {(data.error_rows || 0) > 0 && (
+                            <span className="pill red">{(data.error_rows || 0).toLocaleString()} errors</span>
+                          )}
+                          {(data.warning_rows || 0) > 0 && (
+                            <span className="pill orange">{(data.warning_rows || 0).toLocaleString()} warnings</span>
+                          )}
+                          <span className="chevron">{isOpen ? '\u25B2' : '\u25BC'}</span>
+                        </div>
                       </div>
-                      <div className="card-badges">
-                        <span className="pill green">{(data.total_in_db || 0).toLocaleString()} inserted</span>
-                        {(data.corrupted_remaining || 0) > 0 && (
-                          <span className="pill orange">{(data.corrupted_remaining || 0).toLocaleString()} corrupted</span>
-                        )}
-                        <span className="chevron">{expanded === tableName ? '\u25B2' : '\u25BC'}</span>
-                      </div>
+
+                      {isOpen && (
+                        <div className="card-body">
+                          {/* File breakdown */}
+                          {data.files && (
+                            <div className="tag-row">
+                              {Object.entries(data.files).map(([fname, fc]) => (
+                                <span key={fname} className={`tag ${fc.flagged > 0 ? 'red' : 'green'}`}>
+                                  {fname} ({fc.clean}/{fc.total} clean)
+                                </span>
+                              ))}
+                            </div>
+                          )}
+
+                          <div className="stat-grid">
+                            <div><span className="stat-label">Total rows</span><span className="stat-val">{(data.total_rows || 0).toLocaleString()}</span></div>
+                            <div><span className="stat-label">Clean</span><span className="stat-val txt-green">{(data.clean_rows || 0).toLocaleString()}</span></div>
+                            <div><span className="stat-label">Errors</span><span className="stat-val txt-red">{(data.error_rows || 0).toLocaleString()}</span></div>
+                            <div><span className="stat-label">Warnings</span><span className="stat-val txt-orange">{(data.warning_rows || 0).toLocaleString()}</span></div>
+                          </div>
+
+                          <AccuracyBar pct={data.clean_pct || 0} label={`${data.clean_rows} / ${data.total_rows} rows clean`} />
+
+                          {/* Flag type breakdown */}
+                          {data.flag_types && Object.keys(data.flag_types).length > 0 && (
+                            <div className="subsection">
+                              <h4>Flag Types</h4>
+                              <div className="flag-type-list">
+                                {Object.entries(data.flag_types).map(([ftype, count]) => (
+                                  <div key={ftype} className="flag-type-row">
+                                    <span className="flag-type-name">{ftype.replace(/_/g, ' ')}</span>
+                                    <span className="flag-type-count">{count}</span>
+                                  </div>
+                                ))}
+                              </div>
+                            </div>
+                          )}
+
+                          {/* Flagged rows sample */}
+                          {data.flagged_sample?.length > 0 && (
+                            <div className="subsection">
+                              <h4>Flagged Rows <span className="muted">(sample)</span></h4>
+                              <div className="flagged-rows">
+                                {data.flagged_sample.slice(0, 15).map((item, i) => (
+                                  <div key={i} className="flagged-row-card">
+                                    <div className="flagged-row-badges">
+                                      {item.flags.map((f, fi) => (
+                                        <span key={fi} className={`pill ${f.severity === 'error' ? 'red' : f.severity === 'warning' ? 'orange' : 'blue'}`}>
+                                          {f.type.replace(/_/g, ' ')}
+                                        </span>
+                                      ))}
+                                      <span className="muted" style={{fontSize: '0.75rem', marginLeft: 'auto'}}>{item.source_file}</span>
+                                    </div>
+                                    <div className="flagged-row-details">
+                                      {item.flags.map((f, fi) => (
+                                        <div key={fi} className="flag-detail">{f.detail}</div>
+                                      ))}
+                                    </div>
+                                    <div className="flagged-row-data">
+                                      {Object.entries(item.data).map(([k, v]) => (
+                                        <span key={k} className="flagged-field"><b>{k}:</b> {v}</span>
+                                      ))}
+                                    </div>
+                                  </div>
+                                ))}
+                              </div>
+                            </div>
+                          )}
+                        </div>
+                      )}
                     </div>
-
-                    {expanded === tableName && (
-                      <div className="card-body">
-                        <div className="tag-row">
-                          {(ERROR_FILES[tableName] || []).map(f => (
-                            <span key={f} className="tag red">{f}</span>
-                          ))}
-                        </div>
-                        <div className="stat-grid">
-                          <div><span className="stat-label">Error rows processed</span><span className="stat-val">{(data.error_rows_total || 0).toLocaleString()}</span></div>
-                          <div><span className="stat-label">Inserted into DB</span><span className="stat-val">{(data.total_in_db || 0).toLocaleString()}</span></div>
-                          <div><span className="stat-label">Unrecoverable</span><span className="stat-val txt-red">{(data.corrupted_remaining || 0).toLocaleString()}</span></div>
-                        </div>
-
-                        {stats?.[tableName]?.sample?.length > 0 && (
-                          <div className="subsection">
-                            <h4>DB Sample</h4>
-                            <DataTable rows={stats[tableName].sample} />
-                          </div>
-                        )}
-
-                        {data.corrupted_sample?.length > 0 && (
-                          <div className="subsection">
-                            <h4>Corrupted Data Sample <span className="muted">({data.corrupted_remaining} rows)</span></h4>
-                            <DataTable rows={data.corrupted_sample.slice(0, 20)} variant="error" />
-                          </div>
-                        )}
-                      </div>
-                    )}
-                  </div>
-                ))}
+                  )
+                })}
               </div>
             </>
           )}

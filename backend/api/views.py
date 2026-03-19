@@ -1,4 +1,6 @@
-from rest_framework.decorators import api_view
+from django.http import HttpResponse
+from rest_framework.decorators import api_view, parser_classes
+from rest_framework.parsers import MultiPartParser
 from rest_framework.response import Response
 
 from .models import (
@@ -223,3 +225,161 @@ def llm_anomaly_detection(request):
         'patients_with_anomalies': len(all_anomalies),
         'results': all_anomalies,
     })
+
+
+# ---------------------------------------------------------------------------
+# Upload → Normalize → Flag → Edit → Export workflow
+# ---------------------------------------------------------------------------
+
+@api_view(['POST'])
+@parser_classes([MultiPartParser])
+def upload_normalize(request):
+    """Upload files, normalize, flag, return results with session_id."""
+    from .ingestion.normalize_service import upload_and_normalize
+
+    files = request.FILES.getlist('files')
+    if not files:
+        return Response({'error': 'No files uploaded'}, status=400)
+
+    result = upload_and_normalize(files)
+    return Response(result)
+
+
+@api_view(['POST'])
+def edit_row_view(request):
+    """Edit a single cell in a session table."""
+    from .ingestion.normalize_service import edit_row
+
+    data = request.data
+    required = ('session_id', 'table_name', 'row_index', 'field', 'value')
+    missing = [k for k in required if k not in data]
+    if missing:
+        return Response(
+            {'error': f'Missing fields: {", ".join(missing)}'}, status=400
+        )
+
+    result = edit_row(
+        data['session_id'],
+        data['table_name'],
+        int(data['row_index']),
+        data['field'],
+        data['value'],
+    )
+    if 'error' in result:
+        return Response(result, status=404)
+    return Response(result)
+
+
+@api_view(['POST'])
+def bulk_edit_view(request):
+    """Apply multiple edits to a session table."""
+    from .ingestion.normalize_service import bulk_edit
+
+    data = request.data
+    required = ('session_id', 'table_name', 'edits')
+    missing = [k for k in required if k not in data]
+    if missing:
+        return Response(
+            {'error': f'Missing fields: {", ".join(missing)}'}, status=400
+        )
+
+    result = bulk_edit(
+        data['session_id'],
+        data['table_name'],
+        data['edits'],
+    )
+    if 'error' in result:
+        return Response(result, status=404)
+    return Response(result)
+
+
+@api_view(['GET'])
+def export_clean(request, session_id, table_name):
+    """Download clean rows as CSV."""
+    from .ingestion.normalize_service import export_clean_csv
+
+    csv_content, info = export_clean_csv(session_id, table_name)
+    if csv_content is None:
+        return Response({'error': info}, status=404)
+
+    response = HttpResponse(csv_content, content_type='text/csv')
+    response['Content-Disposition'] = (
+        f'attachment; filename="{table_name}_clean.csv"'
+    )
+    return response
+
+
+@api_view(['POST'])
+def reflag_view(request):
+    """Re-run flagging on a session table."""
+    from .ingestion.normalize_service import reflag_table
+
+    data = request.data
+    required = ('session_id', 'table_name')
+    missing = [k for k in required if k not in data]
+    if missing:
+        return Response(
+            {'error': f'Missing fields: {", ".join(missing)}'}, status=400
+        )
+
+    result = reflag_table(data['session_id'], data['table_name'])
+    if 'error' in result:
+        return Response(result, status=404)
+    return Response(result)
+
+
+@api_view(['GET'])
+def session_view(request, session_id):
+    """Get current session state with all rows and flags."""
+    from .ingestion.normalize_service import get_session
+
+    result = get_session(session_id)
+    if 'error' in result:
+        return Response(result, status=404)
+    return Response(result)
+
+
+@api_view(['POST'])
+def update_mapping_view(request):
+    """Update column mapping for a session table, re-normalize all rows."""
+    from .ingestion.normalize_service import update_mapping
+
+    data = request.data
+    required = ('session_id', 'table_name', 'mapping')
+    missing = [k for k in required if k not in data]
+    if missing:
+        return Response(
+            {'error': f'Missing fields: {", ".join(missing)}'}, status=400
+        )
+
+    result = update_mapping(
+        data['session_id'],
+        data['table_name'],
+        data['mapping'],
+    )
+    if 'error' in result:
+        return Response(result, status=404)
+    return Response(result)
+
+
+@api_view(['GET'])
+def export_mapped(request, session_id, table_name):
+    """Download mapped rows as CSV (all or clean-only)."""
+    from .ingestion.normalize_service import export_mapped_csv
+
+    clean_only = request.query_params.get('clean_only', '0') == '1'
+    csv_content, info = export_mapped_csv(session_id, table_name, clean_only)
+    if csv_content is None:
+        return Response({'error': info}, status=404)
+
+    response = HttpResponse(csv_content, content_type='text/csv')
+    response['Content-Disposition'] = f'attachment; filename="{info}"'
+    return response
+
+
+@api_view(['GET'])
+def available_fields_view(request, table_name):
+    """Get available model fields for a target table."""
+    from .ingestion.normalize_service import get_available_fields
+    fields = get_available_fields(table_name)
+    return Response({'table': table_name, 'fields': fields})

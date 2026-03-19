@@ -44,10 +44,57 @@ def strip_special(v):
     return s
 
 
+_ID_PREFIX_RE = re.compile(
+    r'^(?:patcase|case|pat(?:ient)?(?:nr|_id)?|pid|enc|id|pa|c)[-_]?',
+    re.IGNORECASE,
+)
+
+
+def _parse_id_strict(s):
+    """Try to parse an ID using known prefix patterns only.
+
+    Args:
+        s: pre-cleaned string (strip_special already applied).
+    Returns int or None.
+    """
+    prev = None
+    t = s
+    while prev != t:
+        prev = t
+        t = _ID_PREFIX_RE.sub('', t, count=1).strip()
+    # If stripping didn't remove anything and string starts with letters,
+    # strict matching failed (unknown prefix like "patienrn", "pta")
+    if t == s and re.match(r'[a-zA-Z]', s):
+        return None
+    # Take the first number group (handles CASE-0135-01 → 135)
+    m = re.match(r'^0*(\d+)', t)
+    if m:
+        try:
+            val = int(m.group(1))
+            # Guard: if we matched just "0" but there are more digits after
+            # a separator (e.g. "0-068"), this is a malformed ID — return None
+            # so the fuzzy path handles it properly
+            if val == 0 and re.search(r'\d', t[m.end():]):
+                return None
+            return val
+        except (ValueError, TypeError):
+            return None
+    return None
+
+
 def parse_id(v):
     """Parse a case_id or patient_id to integer.
 
-    Handles: CASE-0135, CASE-0135-01, PAT-0056, patientnr0095, PID-27, 0135, 135
+    Two-phase approach:
+      1. Strict — strip known prefixes (CASE-, PAT-, patientnr, PID-, etc.)
+      2. Fuzzy fallback — strip ALL leading non-digit characters and extract
+         the first number.  Safe because this function is only called for fields
+         that are explicitly mapped to case_id / patient_id.
+
+    Handles: CASE-0135, CASE-0135-01, PAT-0056, patientnr0095, PID-27,
+    patienrn034 (typo), pta-00046 (typo), PAT0-068 (misplaced separator),
+    0135, 135, etc.
+
     Returns int or None.
     """
     if is_null(v):
@@ -55,20 +102,56 @@ def parse_id(v):
     s = strip_special(str(v))
     if s is None:
         return None
-    # Strip common prefixes (iteratively for compound prefixes like PATCASE)
-    prev = None
-    while prev != s:
-        prev = s
-        s = re.sub(r'^(?:patcase|case|pat(?:ient)?(?:nr|_id)?|pid|enc|id|pa|c)[-_]?',
-                   '', s, count=1, flags=re.IGNORECASE).strip()
-    # Take only the first number group (strips -01 suffix)
-    m = re.match(r'^0*(\d+)', s)
-    if m:
+
+    # Phase 1: strict prefix stripping
+    result = _parse_id_strict(s)
+    if result is not None:
+        return result
+
+    # Phase 2: fuzzy — strip ALL leading non-digit chars, take first number
+    stripped = re.sub(r'^[^0-9]+', '', s)
+    if stripped:
+        m = re.match(r'^0*(\d+)', stripped)
+        if m:
+            try:
+                val = int(m.group(1))
+                # Same guard: don't return 0 if more digits exist after separator
+                if val == 0 and re.search(r'\d', stripped[m.end():]):
+                    pass  # fall through to Phase 3
+                else:
+                    return val
+            except (ValueError, TypeError):
+                pass
+
+    # Phase 3: last resort — collect ALL digits from the string
+    # (handles cases like PAT0-068 → "0068" → 68)
+    all_digits = re.sub(r'\D', '', s)
+    if all_digits:
         try:
-            return int(m.group(1))
+            return int(all_digits.lstrip('0') or '0')
         except (ValueError, TypeError):
-            return None
+            pass
+
     return None
+
+
+def id_was_fuzzy(v):
+    """Check if a value required fuzzy resolution to parse as an ID.
+
+    Returns True when strict prefix matching fails but the fuzzy fallback
+    in parse_id() succeeds.  Used to generate INFO-level flags so the
+    user can review automatically resolved IDs.
+    """
+    if is_null(v):
+        return False
+    s = strip_special(str(v))
+    if s is None:
+        return False
+    # If strict succeeds, not fuzzy
+    if _parse_id_strict(s) is not None:
+        return False
+    # If parse_id succeeds where strict didn't, it was fuzzy
+    return parse_id(v) is not None
 
 
 def normalize_date(v):

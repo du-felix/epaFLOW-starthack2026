@@ -56,3 +56,64 @@ export async function runNursingAnalysis({ caseId, limit = 20 } = {}) {
 export async function runAnomalyDetection({ limit = 10 } = {}) {
   return request(`/llm/anomalies/?limit=${limit}`, { method: 'POST' })
 }
+
+// ── Upload → Normalize → Flag → Edit workflow ──
+
+export async function uploadAndNormalize(files) {
+  const form = new FormData()
+  files.forEach(f => form.append('files', f))
+  const res = await fetch(`${API_URL}/upload-normalize/`, { method: 'POST', body: form })
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ error: res.statusText }))
+    throw new Error(err.error || err.detail || res.statusText)
+  }
+  return res.json()
+}
+
+export async function editRow({ sessionId, tableName, rowIndex, field, value }) {
+  return request('/edit-row/', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ session_id: sessionId, table_name: tableName, row_index: rowIndex, field, value }),
+  })
+}
+
+export async function bulkEdit({ sessionId, tableName, edits }) {
+  return request('/bulk-edit/', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ session_id: sessionId, table_name: tableName, edits }),
+  })
+}
+
+export async function reflagTable({ sessionId, tableName }) {
+  return request('/reflag/', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ session_id: sessionId, table_name: tableName }),
+  })
+}
+
+export async function getSession(sessionId) {
+  return request(`/session/${sessionId}/`)
+}
+
+export function exportCleanUrl(sessionId, tableName) {
+  return `${API_URL}/export-clean/${sessionId}/${tableName}/`
+}
+
+export async function updateMapping({ sessionId, tableName, mapping }) {
+  return request('/update-mapping/', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ session_id: sessionId, table_name: tableName, mapping }),
+  })
+}
+
+export function exportMappedUrl(sessionId, tableName, cleanOnly = false) {
+  return `${API_URL}/export-mapped/${sessionId}/${tableName}/${cleanOnly ? '?clean_only=1' : ''}`
+}
+
+export async function getAvailableFields(tableName) {
+  return request(`/fields/${tableName}/`)
+}

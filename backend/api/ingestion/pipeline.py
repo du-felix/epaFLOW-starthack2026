@@ -1,20 +1,16 @@
-"""Pipeline orchestrator: normalize → insert unambiguous → cross-table disambiguate → repeat.
+"""Pipeline orchestrator: normalize → flag.
 
 Workflow:
-1. Clear all tables
-2. Normalize all error files into pending rows per table
-3. Iterative processing:
-   a. Build knowledge base (case_id ↔ patient_id mappings) from current DB state
-   b. For each table:
-      - Single-row tables: insert rows with unique primary key + consistent KB;
-        hold duplicates for later disambiguation
-      - Multi-row tables: insert rows where secondary key is internally consistent
-        within the group and matches KB; hold conflicting groups
-   c. Convergence: two consecutive iterations with zero new inserts → stop
-4. All remaining pending rows = corrupted/unresolvable
+1. Read all error files
+2. Normalize every row (parse IDs, dates, nulls, special chars)
+3. Flag issues per row: missing keys, duplicate keys, format errors, KB conflicts
+4. Return per-table results with flagged rows — NO database writes
+
+The old DB-insertion pipeline is preserved in pipeline_db.py.
 """
 import os
 import re
+from collections import Counter
 
 from django.apps import apps
 from django.conf import settings
@@ -53,573 +49,315 @@ ERROR_FILES = {
 }
 
 
+# ── Flag severity levels ──
+FLAG_ERROR = 'error'       # Row is corrupt / unrecoverable
+FLAG_WARNING = 'warning'   # Suspicious but maybe salvageable
+FLAG_INFO = 'info'         # Minor normalization applied
+
+
 # ---------------------------------------------------------------------------
-# Main pipeline
+# Main pipeline: normalize + flag (no DB writes)
 # ---------------------------------------------------------------------------
 
 def run_pipeline():
-    """Execute the full pipeline on error files only."""
-    results = {'tables': {}, 'iterations': 0, 'status': 'running'}
+    """Normalize all error files and flag data issues. No database writes."""
+    results = {'tables': {}, 'status': 'running'}
 
-    # 1. Clear all tables
-    for table_name, config in TABLES.items():
-        Model = apps.get_model('api', config['model'])
-        Model.objects.all().delete()
+    # 1. Normalize all error files → rows per table, with per-file tracking
+    all_rows = {}   # table_name → [(normalized, flags, source_file), ...]
 
-    # 2. Normalize all error files → pending rows per table
-    pending = {}
     for filename, table_name in ERROR_FILES.items():
         path = os.path.join(ERROR_DIR, filename)
         if not os.path.exists(path):
             continue
-        _init_table_result(results, table_name)
-        rows = _normalize_file(path, table_name)
-        pending.setdefault(table_name, []).extend(rows)
+        rows_with_flags = _normalize_and_flag_file(path, table_name, filename)
+        all_rows.setdefault(table_name, []).extend(rows_with_flags)
 
-    # Record total error rows (after all files for the table are loaded)
-    for table_name in pending:
-        results['tables'][table_name]['error_rows_total'] = len(pending[table_name])
+    # 2. Cross-row flagging: duplicates, KB conflicts, consensus checks
+    for table_name, rows in all_rows.items():
+        config = TABLES[table_name]
+        _flag_cross_row_issues(rows, config)
 
-    # 3. Iterative processing
-    corrupted = {}
-    consecutive_empty = 0
-    max_iterations = 10
+    # 3. Build results per table
+    for table_name, rows in all_rows.items():
+        config = TABLES[table_name]
+        total = len(rows)
+        clean = sum(1 for _, flags, _ in rows if not flags)
+        errors = sum(1 for _, flags, _ in rows
+                     if any(f['severity'] == FLAG_ERROR for f in flags))
+        warnings = sum(1 for _, flags, _ in rows
+                       if any(f['severity'] == FLAG_WARNING for f in flags)
+                       and not any(f['severity'] == FLAG_ERROR for f in flags))
 
-    for iteration in range(max_iterations):
-        kb = _build_knowledge_base()
-        total_new = 0
+        # Build flagged row samples (up to 50)
+        flagged_sample = []
+        for normalized, flags, src_file in rows:
+            if flags and len(flagged_sample) < 50:
+                flagged_sample.append({
+                    'data': _preview_row(normalized),
+                    'flags': flags,
+                    'source_file': src_file,
+                })
 
-        for table_name in list(pending.keys()):
-            rows = pending.get(table_name, [])
-            if not rows:
-                continue
+        # Per-file breakdown
+        file_counts = {}
+        for _, flags, src_file in rows:
+            if src_file not in file_counts:
+                file_counts[src_file] = {'total': 0, 'clean': 0, 'flagged': 0}
+            file_counts[src_file]['total'] += 1
+            if flags:
+                file_counts[src_file]['flagged'] += 1
+            else:
+                file_counts[src_file]['clean'] += 1
 
-            config = TABLES[table_name]
-            inserted, still_pending, newly_corrupted = _process_table(
-                rows, table_name, config, kb
-            )
+        # Flag type breakdown
+        flag_type_counts = {}
+        for _, flags, _ in rows:
+            for f in flags:
+                key = f['type']
+                flag_type_counts[key] = flag_type_counts.get(key, 0) + 1
 
-            pending[table_name] = still_pending
-            corrupted.setdefault(table_name, []).extend(newly_corrupted)
-            total_new += inserted
-
-            _init_table_result(results, table_name)
-            results['tables'][table_name]['inserted'] = (
-                results['tables'][table_name].get('inserted', 0) + inserted
-            )
-
-        results['iterations'] = iteration + 1
-
-        if total_new == 0:
-            consecutive_empty += 1
-            if consecutive_empty >= 2:
-                break
-        else:
-            consecutive_empty = 0
-
-    # 4. All remaining pending rows → corrupted
-    for table_name, rows in pending.items():
-        corrupted.setdefault(table_name, []).extend(rows)
-
-    # 5. Final stats
-    for table_name, config in TABLES.items():
-        _init_table_result(results, table_name)
-        Model = apps.get_model('api', config['model'])
-        results['tables'][table_name]['total_in_db'] = Model.objects.count()
-        remaining = corrupted.get(table_name, [])
-        results['tables'][table_name]['corrupted_remaining'] = len(remaining)
-        results['tables'][table_name]['corrupted_sample'] = [
-            r[0] for r in remaining[:50]
-        ]
+        results['tables'][table_name] = {
+            'label': _table_label(table_name),
+            'total_rows': total,
+            'clean_rows': clean,
+            'error_rows': errors,
+            'warning_rows': warnings,
+            'clean_pct': round(clean / total * 100, 1) if total > 0 else 100.0,
+            'files': file_counts,
+            'flag_types': flag_type_counts,
+            'flagged_sample': flagged_sample,
+        }
 
     results['status'] = 'completed'
+    # Overall summary
+    total_all = sum(t['total_rows'] for t in results['tables'].values())
+    clean_all = sum(t['clean_rows'] for t in results['tables'].values())
+    results['summary'] = {
+        'total_rows': total_all,
+        'clean_rows': clean_all,
+        'flagged_rows': total_all - clean_all,
+        'clean_pct': round(clean_all / total_all * 100, 1) if total_all > 0 else 100.0,
+        'tables_processed': len(results['tables']),
+    }
     return results
 
 
-def _init_table_result(results, table_name):
-    if table_name not in results['tables']:
-        results['tables'][table_name] = {
-            'error_rows_total': 0,
-            'inserted': 0,
-            'corrupted_remaining': 0,
-            'total_in_db': 0,
-            'corrupted_sample': [],
-        }
+def _preview_row(normalized):
+    """Return a compact preview of a normalized row (first 8 non-null fields)."""
+    preview = {}
+    for k, v in normalized.items():
+        if v is not None and str(v).strip():
+            preview[k] = str(v)[:80]
+            if len(preview) >= 8:
+                break
+    return preview
 
 
 # ---------------------------------------------------------------------------
-# Knowledge base: cross-table case_id ↔ patient_id mappings
+# Per-file normalize + flag
 # ---------------------------------------------------------------------------
 
-def _build_knowledge_base():
-    """Scan all DB tables to build case_id ↔ patient_id mappings."""
-    kb = {
-        'case_to_patient': {},   # case_id (int) → patient_id (str)
-        'patient_to_cases': {},  # patient_id (str) → set of case_ids (int)
-    }
+def _normalize_and_flag_file(path, table_name, filename):
+    """Read file, normalize rows, flag per-row issues.
 
-    # Tables that have both case_id and patient_id in their model
-    tables_with_both = [
-        'ImportDeviceMotionData',
-        'ImportDevice1HzMotionData',
-        'ImportMedicationInpatientData',
-        'ImportNursingDailyReportsData',
-    ]
-
-    for model_name in tables_with_both:
-        Model = apps.get_model('api', model_name)
-        for row in Model.objects.values('case_id', 'patient_id').distinct():
-            cid = row.get('case_id')
-            pid = row.get('patient_id')
-            if cid and pid and str(pid).strip():
-                pid_str = str(pid).strip()
-                kb['case_to_patient'][cid] = pid_str
-                kb['patient_to_cases'].setdefault(pid_str, set()).add(cid)
-
-    return kb
-
-
-def _update_kb(kb, row):
-    """Update KB inline after inserting a row (for immediate cross-table use)."""
-    cid = row.get('case_id')
-    pid = row.get('patient_id')
-    if cid and pid and str(pid).strip():
-        pid_str = str(pid).strip()
-        kb['case_to_patient'][cid] = pid_str
-        kb['patient_to_cases'].setdefault(pid_str, set()).add(cid)
-
-
-# ---------------------------------------------------------------------------
-# Table processing: dispatch to single-row or multi-row logic
-# ---------------------------------------------------------------------------
-
-def _process_table(rows, table_name, config, kb):
-    """Process pending rows for one table.
-
-    Returns (inserted_count, still_pending, newly_corrupted).
+    Returns list of (normalized_dict, flags_list, source_filename).
+    Each flag: {'severity': 'error'|'warning'|'info', 'type': str, 'detail': str}
     """
-    Model = apps.get_model('api', config['model'])
+    config = TABLES[table_name]
+    df = read_file(path)
+    if df.empty:
+        return []
+
+    mapping = map_columns(list(df.columns), table_name)
+    if not mapping:
+        return []
+
+    rows = []
+    for idx, row in df.iterrows():
+        normalized, is_valid, issues = normalize_row(row.to_dict(), mapping, config)
+        flags = []
+
+        # Flag: missing mandatory key
+        if not is_valid:
+            for iss in issues:
+                flags.append({
+                    'severity': FLAG_ERROR,
+                    'type': 'missing_key',
+                    'detail': iss,
+                })
+
+        # Flag: null fields that shouldn't be (detect high-null rows)
+        non_null_count = sum(1 for v in normalized.values()
+                            if v is not None and str(v).strip())
+        total_fields = len(normalized)
+        if total_fields > 0 and non_null_count < total_fields * 0.3:
+            flags.append({
+                'severity': FLAG_WARNING,
+                'type': 'sparse_row',
+                'detail': f'Only {non_null_count}/{total_fields} fields have values',
+            })
+
+        # Flag: date parse failures (original had value but normalized to None)
+        date_fields = [f for f in mapping.values()
+                       if f in ('timestamp', 'specimen_datetime', 'admission_date',
+                                'discharge_date', 'admission_datetime',
+                                'discharge_datetime', 'order_start_datetime',
+                                'order_stop_datetime', 'administration_datetime',
+                                'report_date')]
+        for src_col, model_field in mapping.items():
+            if model_field in date_fields:
+                raw = row.get(src_col)
+                if raw is not None and str(raw).strip() and normalized.get(model_field) is None:
+                    flags.append({
+                        'severity': FLAG_WARNING,
+                        'type': 'date_parse_fail',
+                        'detail': f'{model_field}: could not parse "{str(raw)[:40]}"',
+                    })
+
+        # Flag: numeric parse issues
+        for src_col, model_field in mapping.items():
+            raw = row.get(src_col)
+            if raw is None:
+                continue
+            raw_s = str(raw).strip()
+            if not raw_s:
+                continue
+            norm_v = normalized.get(model_field)
+            # If raw looks numeric but normalized to None (special char corruption)
+            if norm_v is None and re.match(r'^[\d.,\-]+[^\d.,\-]', raw_s):
+                flags.append({
+                    'severity': FLAG_INFO,
+                    'type': 'special_char_cleaned',
+                    'detail': f'{model_field}: cleaned "{raw_s[:30]}"',
+                })
+
+        rows.append((normalized, flags, filename))
+
+    return rows
+
+
+# ---------------------------------------------------------------------------
+# Cross-row flagging: duplicates, key conflicts, consensus
+# ---------------------------------------------------------------------------
+
+def _flag_cross_row_issues(rows, config):
+    """Add flags for cross-row problems (mutates flags in place).
+
+    - Duplicate primary keys in single-row tables
+    - Conflicting secondary keys (case_id ↔ patient_id mismatches)
+    - Consensus outliers (field values that deviate from the majority)
+    """
     key_field = config['key']
     multi_row = config['multi_row']
 
-    # Determine secondary key: the OTHER id field.
-    # Check both model fields AND normalized data (some tables have patient_id
-    # in the data for KB disambiguation but not in the Django model).
+    # Determine secondary key
     secondary_key = None
     if key_field == 'case_id':
         secondary_key = 'patient_id'
     elif key_field == 'patient_id':
         secondary_key = 'case_id'
 
-    # Verify that secondary key data actually exists in the normalized rows
-    has_secondary_data = False
+    # Check if secondary key data exists
+    has_secondary = False
     if secondary_key:
-        for normalized, _ in rows:
+        for normalized, _, _ in rows:
             sv = normalized.get(secondary_key)
             if sv is not None and str(sv).strip():
-                has_secondary_data = True
+                has_secondary = True
                 break
-    if not has_secondary_data:
+    if not has_secondary:
         secondary_key = None
-
-    # Separate valid rows (have primary key) from invalid (no key → corrupted)
-    valid_rows = []
-    no_key = []
-    for normalized, issues in rows:
-        if normalized.get(key_field) is not None:
-            valid_rows.append((normalized, issues))
-        else:
-            no_key.append((normalized, issues))
 
     # Group by primary key
     groups = {}
-    for normalized, issues in valid_rows:
-        kv = normalized[key_field]
-        groups.setdefault(kv, []).append((normalized, issues))
+    for i, (normalized, flags, src) in enumerate(rows):
+        kv = normalized.get(key_field)
+        if kv is not None:
+            groups.setdefault(kv, []).append(i)
 
-    existing_keys = _get_existing_keys(Model, key_field)
+    # ── Duplicate key flagging (single-row tables only) ──
+    if not multi_row:
+        for key_val, indices in groups.items():
+            if len(indices) > 1:
+                # Pick the best row via consensus, flag the rest
+                group_rows = [(rows[i][0], rows[i][1]) for i in indices]
+                winner = _pick_best_row_for_flagging(group_rows, key_field)
+                for i in indices:
+                    if rows[i][0] is not winner:
+                        rows[i][1].append({
+                            'severity': FLAG_WARNING,
+                            'type': 'duplicate_key',
+                            'detail': f'Duplicate {key_field}={key_val} '
+                                      f'({len(indices)} copies, this is not the consensus winner)',
+                        })
 
-    if multi_row:
-        inserted, still_pending, newly_corrupted = _process_multirow(
-            groups, Model, key_field, secondary_key, kb, existing_keys
-        )
-    else:
-        inserted, still_pending, newly_corrupted = _process_singlerow(
-            groups, Model, key_field, secondary_key, kb, existing_keys
-        )
-
-    newly_corrupted.extend(no_key)
-    return inserted, still_pending, newly_corrupted
-
-
-# ---------------------------------------------------------------------------
-# Single-row table logic (labs, ICD10)
-# ---------------------------------------------------------------------------
-
-def _process_singlerow(groups, Model, key_field, secondary_key, kb, existing_keys):
-    """Process groups for single-row tables.
-
-    Rules:
-    - Key already in DB → rows are duplicates of existing data → hold for
-      disambiguation (maybe we can use them to fill info, but not via majority vote)
-    - Unique key (1 row in group) + KB-consistent → insert
-    - Unique key but KB-inconsistent → hold
-    - Duplicate key (N rows) → try to disambiguate with KB, else hold all
-    """
-    inserted = 0
-    pending = []
-    corrupted = []
-
-    for key_val, group in groups.items():
-        if key_val in existing_keys:
-            # Key already in DB. Try to use these rows to disambiguate / enrich,
-            # but ONLY if they're consistent with KB. For now, we attempt to
-            # fill empty fields on the existing record using rows that fully
-            # match the DB on non-empty fields.
-            filled = _try_fill_from_consistent(group, key_val, Model, key_field, secondary_key, kb)
-            if filled:
-                inserted += filled
-            # These rows are consumed — they either helped or they're corrupted
-            corrupted.extend(group)
-            continue
-
-        if len(group) == 1:
-            row, issues = group[0]
-            if _is_kb_consistent(row, key_field, secondary_key, kb):
-                kwargs = _build_kwargs(row, Model)
-                if kwargs:
-                    Model(**kwargs).save()
-                    inserted += 1
-                    existing_keys.add(key_val)
-                    _update_kb(kb, row)
-                else:
-                    corrupted.append((row, issues))
-            else:
-                # KB says this row's key pair is wrong → hold for later
-                pending.append((row, issues))
-        else:
-            # Multiple rows with same key → try disambiguation
-            winner = _disambiguate(group, key_field, secondary_key, kb)
-            if winner is not None:
-                kwargs = _build_kwargs(winner, Model)
-                if kwargs:
-                    Model(**kwargs).save()
-                    inserted += 1
-                    existing_keys.add(key_val)
-                    _update_kb(kb, winner)
-                # Flag the losers as corrupted
-                for row, issues in group:
-                    if row is not winner:
-                        corrupted.append((row, issues))
-            else:
-                # Can't decide → hold all for next iteration
-                pending.extend(group)
-
-    return inserted, pending, corrupted
-
-
-def _try_fill_from_consistent(group, key_val, Model, key_field, secondary_key, kb):
-    """For rows whose key already exists in DB: try to fill empty DB fields.
-
-    Strict rule: only fill a cell if we can narrow the candidate rows down to
-    EXACTLY ONE through cross-table evidence (KB join) + field-level consistency.
-    That single row is the only source of truth for filling empty cells.
-
-    Steps:
-    1. Filter to rows that pass KB consistency (cross-table join check)
-    2. Filter to rows that don't contradict any non-empty DB field
-    3. If EXACTLY ONE row survives both filters → use it to fill empty DB fields
-    4. If multiple survive → do NOT fill anything (can't prove which row is correct)
-
-    Returns count of fields updated (0 or 1 if anything changed).
-    """
-    try:
-        db_obj = Model.objects.filter(**{key_field: key_val}).first()
-    except Exception:
-        return 0
-    if db_obj is None:
-        return 0
-
-    model_fields = _get_model_fields(Model)
-    # Collect current DB values
-    db_vals = {}
-    for f in model_fields:
-        v = getattr(db_obj, f, None)
-        db_vals[f] = v
-
-    # Step 1+2: Filter by KB consistency AND field-level consistency with DB
-    consistent_rows = []
-    for normalized, issues in group:
-        # KB check: cross-table join confirms this row's key pair
-        if not _is_kb_consistent(normalized, key_field, secondary_key, kb):
-            continue
-        # Field-level check: no contradictions with existing non-empty DB fields
-        contradicts = False
-        for f in model_fields:
-            db_v = db_vals.get(f)
-            row_v = normalized.get(f)
-            if db_v is None or str(db_v).strip() == '':
-                continue  # DB empty → no contradiction possible
-            if row_v is None or str(row_v).strip() == '':
-                continue  # Row empty → no contradiction
-            if str(db_v).strip() != str(row_v).strip():
-                contradicts = True
-                break
-        if not contradicts:
-            consistent_rows.append(normalized)
-
-    # Step 3: Only proceed if EXACTLY ONE row survived both filters.
-    # Multiple survivors = ambiguous, can't prove which is the real row.
-    if len(consistent_rows) != 1:
-        return 0
-
-    # Single surviving row — confirmed via cross-table KB join and field
-    # consistency. Safe to fill empty DB fields from this row.
-    winner = consistent_rows[0]
-    updated = False
-    for f in model_fields:
-        if f == key_field:
-            continue
-        db_v = db_vals.get(f)
-        if db_v is not None and str(db_v).strip() != '':
-            continue  # Already has data
-
-        v = winner.get(f)
-        if v is not None and str(v).strip() != '':
-            setattr(db_obj, f, v)
-            updated = True
-
-    if updated:
-        db_obj.save()
-        return 1
-    return 0
-
-
-# ---------------------------------------------------------------------------
-# Multi-row table logic (device motion, 1Hz, medication, nursing)
-# ---------------------------------------------------------------------------
-
-def _process_multirow(groups, Model, key_field, secondary_key, kb, existing_keys):
-    """Process groups for multi-row tables.
-
-    Rules:
-    - If table has no secondary key data → insert all valid rows (bulk)
-    - If table has secondary key:
-      - Within each primary key group, secondary key must be internally consistent
-      - Consistent group + KB-consistent → insert all
-      - Inconsistent secondary keys → use KB to pick correct value, flag rest
-      - Unknown in KB and internally conflicting → hold all
-    """
-    inserted = 0
-    pending = []
-    corrupted = []
-
-    if not secondary_key:
-        # No secondary key → insert all valid rows via bulk_create
-        objects = []
-        for key_val, group in groups.items():
-            for normalized, issues in group:
-                kwargs = _build_kwargs(normalized, Model)
-                if kwargs:
-                    objects.append(Model(**kwargs))
-                else:
-                    corrupted.append((normalized, issues))
-        if objects:
-            Model.objects.bulk_create(objects, batch_size=500)
-            inserted = len(objects)
-        return inserted, pending, corrupted
-
-    # Has secondary key → check consistency within each group
-    for key_val, group in groups.items():
-        # Collect secondary key values in this group
-        sec_vals = set()
-        for normalized, _ in group:
-            sv = normalized.get(secondary_key)
-            if sv is not None and str(sv).strip():
-                sec_vals.add(str(sv).strip())
-
-        if len(sec_vals) <= 1:
-            # All rows agree on secondary key (or none have it) → check KB
-            sec_val = sec_vals.pop() if sec_vals else None
-            if sec_val and not _check_key_pair(key_val, sec_val, key_field, secondary_key, kb):
-                # KB conflict → hold
-                pending.extend(group)
-                continue
-
-            # KB consistent or unknown → insert all, update KB
-            for normalized, issues in group:
-                kwargs = _build_kwargs(normalized, Model)
-                if kwargs:
-                    Model(**kwargs).save()
-                    inserted += 1
-                    _update_kb(kb, normalized)
-                else:
-                    corrupted.append((normalized, issues))
-        else:
-            # Conflicting secondary keys within group → try KB disambiguation
-            known_sec = _get_known_secondary(key_val, key_field, secondary_key, kb)
-            if known_sec:
-                # KB tells us the correct secondary key value
-                for normalized, issues in group:
-                    sv = str(normalized.get(secondary_key, '')).strip()
-                    if sv == known_sec or not sv:
-                        kwargs = _build_kwargs(normalized, Model)
-                        if kwargs:
-                            Model(**kwargs).save()
-                            inserted += 1
-                            _update_kb(kb, normalized)
-                        else:
-                            corrupted.append((normalized, issues))
-                    else:
-                        corrupted.append((normalized, issues))
-            else:
-                # No KB info → hold all for later
-                pending.extend(group)
-
-    return inserted, pending, corrupted
-
-
-# ---------------------------------------------------------------------------
-# KB consistency checks
-# ---------------------------------------------------------------------------
-
-def _is_kb_consistent(row, key_field, secondary_key, kb):
-    """Check if a row's key pair doesn't conflict with KB. True = no conflict."""
-    if not secondary_key:
-        return True
-
-    kv = row.get(key_field)
-    sv = row.get(secondary_key)
-    if sv is None or str(sv).strip() == '':
-        return True  # No secondary key to check → no conflict
-
-    return _check_key_pair(kv, str(sv).strip(), key_field, secondary_key, kb)
-
-
-def _check_key_pair(primary_val, secondary_val, key_field, secondary_key, kb):
-    """Check if a primary↔secondary key pair is consistent with KB.
-
-    Returns True if no conflict (including if KB has no info).
-    """
-    if key_field == 'case_id' and secondary_key == 'patient_id':
-        known_pid = kb['case_to_patient'].get(primary_val)
-        if known_pid and known_pid != secondary_val:
-            return False
-    elif key_field == 'patient_id' and secondary_key == 'case_id':
-        # Check reverse: does this case_id map to a different patient_id?
-        try:
-            cid = int(float(str(secondary_val)))
-        except (ValueError, TypeError):
-            return True
-        known_pid = kb['case_to_patient'].get(cid)
-        if known_pid and known_pid != str(primary_val):
-            return False
-    return True
-
-
-def _get_known_secondary(primary_val, key_field, secondary_key, kb):
-    """Get the known secondary key value for a primary key from KB, or None."""
-    if key_field == 'case_id' and secondary_key == 'patient_id':
-        return kb['case_to_patient'].get(primary_val)
-    elif key_field == 'patient_id' and secondary_key == 'case_id':
-        cases = kb['patient_to_cases'].get(str(primary_val), set())
-        if len(cases) == 1:
-            return str(next(iter(cases)))
-    return None
-
-
-def _disambiguate(group, key_field, secondary_key, kb):
-    """Try to pick the single correct row from a duplicate group.
-
-    Strategy (in order):
-    1. KB consistency filter → if exactly 1 row survives → winner
-    2. KB known secondary key → filter by correct patient_id
-    3. Consensus scoring → pick the real row closest to group consensus
-
-    Returns the winning row dict, or None if can't decide.
-    """
-    candidates = list(group)  # [(row, issues), ...]
-
-    # Step 1: Filter by KB consistency (if secondary key exists)
+    # ── Secondary key conflict flagging ──
     if secondary_key:
-        consistent = [(r, i) for r, i in candidates
-                      if _is_kb_consistent(r, key_field, secondary_key, kb)]
-        if len(consistent) == 1:
-            return consistent[0][0]
-        if consistent:
-            candidates = consistent
+        # Build a mini KB from the data itself (majority vote per primary key)
+        key_to_secondary = {}
+        for key_val, indices in groups.items():
+            sec_vals = []
+            for i in indices:
+                sv = rows[i][0].get(secondary_key)
+                if sv is not None and str(sv).strip():
+                    sec_vals.append(str(sv).strip())
+            if sec_vals:
+                majority = Counter(sec_vals).most_common(1)[0][0]
+                key_to_secondary[key_val] = majority
 
-        # Step 2: Filter by known secondary key
-        kv = group[0][0][key_field]
-        known_sec = _get_known_secondary(kv, key_field, secondary_key, kb)
-        if known_sec:
-            matching = [(r, i) for r, i in candidates
-                        if str(r.get(secondary_key, '')).strip() == known_sec
-                        or not str(r.get(secondary_key, '')).strip()]
-            if len(matching) == 1:
-                return matching[0][0]
-            if matching:
-                candidates = matching
-
-    # Step 3: Consensus scoring — pick the real row that best represents
-    # the group. For each field, compute the most common non-null value.
-    # Score each row by how many of its fields match the consensus.
-    # This picks a REAL row, not a synthetic merge.
-    if len(candidates) < 2:
-        return candidates[0][0] if candidates else None
-
-    return _pick_best_row(candidates, key_field)
+        # Flag rows whose secondary key disagrees with majority
+        for key_val, indices in groups.items():
+            expected = key_to_secondary.get(key_val)
+            if not expected:
+                continue
+            for i in indices:
+                sv = rows[i][0].get(secondary_key)
+                if sv is not None and str(sv).strip() and str(sv).strip() != expected:
+                    rows[i][1].append({
+                        'severity': FLAG_ERROR,
+                        'type': 'key_conflict',
+                        'detail': f'{secondary_key}={sv} conflicts with majority '
+                                  f'{secondary_key}={expected} for {key_field}={key_val}',
+                    })
 
 
-def _pick_best_row(candidates, key_field):
-    """Pick the row that best matches group consensus.
+def _pick_best_row_for_flagging(group, key_field):
+    """Pick the row closest to group consensus (for flagging, no DB)."""
+    if len(group) < 2:
+        return group[0][0] if group else None
 
-    For each field, find the most common value. Score each row by how many
-    fields match. Return the highest-scoring REAL row.
-    """
-    from collections import Counter
-
-    rows = [r for r, _ in candidates]
-
-    # Collect all fields
+    group_as_tuples = [(r, f) for r, f in group]
     all_fields = set()
-    for row in rows:
-        all_fields.update(row.keys())
+    for r, _ in group_as_tuples:
+        all_fields.update(r.keys())
     all_fields.discard(key_field)
 
-    # Compute consensus per field
     consensus = {}
     for field in all_fields:
-        values = []
-        for row in rows:
-            v = row.get(field)
-            if v is not None and str(v).strip():
-                values.append(str(v).strip())
+        values = [str(r.get(field, '')).strip() for r, _ in group_as_tuples
+                  if r.get(field) is not None and str(r.get(field, '')).strip()]
         if values:
-            counts = Counter(values)
-            consensus[field] = counts.most_common(1)[0][0]
+            consensus[field] = Counter(values).most_common(1)[0][0]
 
-    # Score each row
     best_row = None
     best_score = -1
     best_nulls = float('inf')
 
-    for row in rows:
+    for r, _ in group_as_tuples:
         score = 0
         nulls = 0
         for field in all_fields:
-            v = row.get(field)
+            v = r.get(field)
             if v is None or str(v).strip() == '':
                 nulls += 1
                 continue
             if field in consensus and str(v).strip() == consensus[field]:
                 score += 1
-
-        # Prefer: highest consensus match, then fewest nulls
         if score > best_score or (score == best_score and nulls < best_nulls):
             best_score = score
             best_nulls = nulls
-            best_row = row
+            best_row = r
 
     return best_row
 
@@ -1404,14 +1142,15 @@ def _validate_medical_sanity():
 def run_accuracy_test():
     """Full end-to-end accuracy test:
     1. Clear all tables
-    2. Run full error pipeline (iterative insert + disambiguation)
+    2. Run full DB-insertion error pipeline (iterative insert + disambiguation)
     3. Load clean files as ground truth
     4. Compare every DB cell against ground truth, per table and per field
 
     Returns detailed per-table, per-field accuracy with mismatch samples.
     """
-    # ── Step 1: Run the error pipeline ──
-    pipeline_result = run_pipeline()
+    # ── Step 1: Run the DB-insertion error pipeline ──
+    from .pipeline_db import run_pipeline as run_db_pipeline
+    pipeline_result = run_db_pipeline()
 
     # ── Step 2: Load clean ground truth into memory ──
     ground_truth = {}

@@ -14,4 +14,14 @@ urlpatterns = [
     path('llm/status/', views.llm_status),
     path('llm/nursing/', views.llm_nursing_analysis),
     path('llm/anomalies/', views.llm_anomaly_detection),
+    # Upload → Normalize → Flag → Edit → Export workflow
+    path('upload-normalize/', views.upload_normalize),
+    path('edit-row/', views.edit_row_view),
+    path('bulk-edit/', views.bulk_edit_view),
+    path('export-clean/<str:session_id>/<str:table_name>/', views.export_clean),
+    path('reflag/', views.reflag_view),
+    path('session/<str:session_id>/', views.session_view),
+    path('update-mapping/', views.update_mapping_view),
+    path('export-mapped/<str:session_id>/<str:table_name>/', views.export_mapped),
+    path('fields/<str:table_name>/', views.available_fields_view),
 ]
