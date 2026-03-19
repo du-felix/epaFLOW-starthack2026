@@ -5,22 +5,44 @@ import pandas as pd
 
 NULL_STRINGS = frozenset({
     '', 'nan', 'none', 'null', 'missing', 'unknown', 'unknow',
-    'n/a', 'na', '-', '--', '?', ' ',
+    'n/a', 'na', 'n.a.', '#n/a', '#na', '-', '--', '---', '?', ' ',
+    'not available', 'not applicable', 'not recorded', 'not known',
+    'no data', 'no value', 'void', 'undefined', 'nil',
+    'unbekannt', 'fehlend', 'keine angabe',
+    '.', 'k.a.', 'k.a',
 })
 
 GENDER_MAP = {
     'm': 'M', 'male': 'M', 'männlich': 'M', 'maennlich': 'M',
-    'f': 'F', 'female': 'F', 'weiblich': 'F',
-    'd': 'D', 'diverse': 'D', 'divers': 'D',
+    'man': 'M', 'herr': 'M', 'm.': 'M', 'männl': 'M', 'maennl': 'M',
+    'f': 'F', 'female': 'F', 'weiblich': 'F', 'w': 'F',
+    'woman': 'F', 'frau': 'F', 'f.': 'F', 'weibl': 'F',
+    'd': 'D', 'diverse': 'D', 'divers': 'D', 'x': 'D',
 }
 
-FLAG_NORMALIZE = {'HH': 'H', 'LL': 'L'}
+FLAG_NORMALIZE = {
+    'HH': 'H', 'LL': 'L',
+    'HIGH': 'H', 'LOW': 'L', 'NORMAL': 'N', 'ABNORMAL': 'A',
+    'ABN': 'A', 'CRITICAL': 'H', 'KRIT': 'H',
+    'HOCH': 'H', 'NIEDRIG': 'L', 'NORMAL': 'N',
+}
 VALID_FLAGS = {'H', 'L', 'N', 'A', ''}
 
 MONTH_MAP = {
     'jan': '01', 'feb': '02', 'mar': '03', 'apr': '04',
     'may': '05', 'jun': '06', 'jul': '07', 'aug': '08',
     'sep': '09', 'oct': '10', 'nov': '11', 'dec': '12',
+    'mär': '03', 'mae': '03', 'okt': '10', 'dez': '12',
+}
+
+GERMAN_MONTH_FULL = {
+    'januar': '01', 'februar': '02', 'märz': '03', 'maerz': '03',
+    'april': '04', 'mai': '05', 'juni': '06', 'juli': '07',
+    'august': '08', 'september': '09', 'oktober': '10',
+    'november': '11', 'dezember': '12',
+    # English full names
+    'january': '01', 'february': '02', 'march': '03',
+    'june': '06', 'july': '07', 'october': '10', 'december': '12',
 }
 
 SPECIAL_CHARS_RE = re.compile(r'[$^@#ß%&*üöä]+$')
@@ -167,6 +189,10 @@ def normalize_date(v):
     if s is None:
         return None
 
+    # Strip ISO 8601 timezone suffix (Z, +01:00, -05:30, etc.) before parsing
+    s = re.sub(r'[Zz]$', '', s)
+    s = re.sub(r'[+-]\d{2}:\d{2}$', '', s).strip()
+
     # Already ISO (YYYY-MM-DD or YYYY-MM-DDTHH:MM:SS)
     m = re.match(r'^(\d{4})-(\d{1,2})-(\d{1,2})(?:[T ](\d{1,2}:\d{2}(?::\d{2})?))?$', s)
     if m:
@@ -268,6 +294,34 @@ def normalize_date(v):
             if _valid_date(y, mo, d):
                 return f'{y:04d}-{mo:02d}-{d:02d} {time_part}'
 
+    # DD.MM.YY (two-digit year)
+    m = re.match(r'^(\d{1,2})\.(\d{1,2})\.(\d{2})$', s)
+    if m:
+        d, mo, y = int(m.group(1)), int(m.group(2)), int(m.group(3))
+        y += 2000 if y <= 30 else 1900
+        if _valid_date(y, mo, d):
+            return f'{y:04d}-{mo:02d}-{d:02d} 00:00:00'
+
+    # DD. Month YYYY (German long-form: "15. März 2026", "1. Januar 2025")
+    m = re.match(r'^(\d{1,2})\.\s*([A-Za-zäöüÄÖÜ]+)\s+(\d{4})$', s)
+    if m:
+        d, month_word, y = int(m.group(1)), m.group(2).lower(), int(m.group(3))
+        mo_str = GERMAN_MONTH_FULL.get(month_word) or MONTH_MAP.get(month_word[:3])
+        if mo_str:
+            mo = int(mo_str)
+            if _valid_date(y, mo, d):
+                return f'{y:04d}-{mo:02d}-{d:02d} 00:00:00'
+
+    # Month YYYY (e.g. "März 2026") → use 1st of month
+    m = re.match(r'^([A-Za-zäöüÄÖÜ]+)\s+(\d{4})$', s)
+    if m:
+        month_word, y = m.group(1).lower(), int(m.group(2))
+        mo_str = GERMAN_MONTH_FULL.get(month_word) or MONTH_MAP.get(month_word[:3])
+        if mo_str:
+            mo = int(mo_str)
+            if _valid_date(y, mo, 1):
+                return f'{y:04d}-{mo:02d}-01 00:00:00'
+
     return None  # Unparseable → corrupt
 
 
@@ -299,6 +353,12 @@ def normalize_flag(v):
 def normalize_numeric(v):
     """Clean a numeric value: strip special chars, fix decimal separators.
 
+    Handles:
+    - Comma decimal separator: "1,5" → "1.5"
+    - Unit suffixes: "135 mmol/L" → "135"
+    - Comparison operators: "<5" → "5", ">=10.2" → "10.2"
+    - Percentage: "75%" → "75"
+
     Returns cleaned string or None if corrupt.
     """
     if is_null(v):
@@ -306,6 +366,27 @@ def normalize_numeric(v):
     s = strip_special(str(v))
     if s is None:
         return None
+
+    # Strip leading comparison operators and whitespace
+    s = re.sub(r'^[<>≤≥~±=]+\s*', '', s).strip()
+    if not s:
+        return None
+
+    # Comma as decimal separator: "1,5" or "1,50" → replace only if single comma
+    # and digits after comma are 1-2 (to avoid thousand separators "1,500")
+    if ',' in s and '.' not in s:
+        comma_idx = s.rfind(',')
+        after_comma = s[comma_idx + 1:]
+        # Strip any unit suffix after digits
+        digit_after = re.match(r'^\d{1,2}$', after_comma.strip())
+        if digit_after:
+            s = s[:comma_idx] + '.' + after_comma
+
+    # Strip unit suffix: everything after the numeric part (digits, ., -)
+    unit_stripped = re.match(r'^(-?\d+(?:\.\d+)?)\s*[a-zA-Z/%].{0,20}$', s)
+    if unit_stripped:
+        s = unit_stripped.group(1)
+
     # Remove non-numeric chars except . and -
     cleaned = re.sub(r'[^\d.\-]', '', s)
     if not cleaned:

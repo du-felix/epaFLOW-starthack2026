@@ -121,6 +121,115 @@ def _detect_table_from_filename(filename):
 
 
 # ---------------------------------------------------------------------------
+# Transposed file detection and fix
+# ---------------------------------------------------------------------------
+
+def _is_transposed(df):
+    """Detect if a DataFrame has rows/columns flipped.
+
+    A transposed file has field names in the first column and one record
+    per subsequent column, instead of the normal orientation.
+
+    Uses three complementary signals:
+      1. Exact/normalized alias match against the full schema dictionary
+      2. Medical keyword containment (handles typos like "patientnr",
+         "case_idd", "admisison_date")
+      3. Structural: first column all strings, other cells all numeric/dates
+    Returns True if evidence is strong enough.
+    """
+    if df.empty or len(df.columns) < 2:
+        return False
+
+    first_col_vals = [str(v).strip() for v in df.iloc[:, 0]
+                      if v is not None and str(v).strip() not in ('', 'nan')]
+    if not first_col_vals:
+        return False
+
+    # --- Signal 1: exact + normalized alias match ---
+    # Collect all known aliases (exact and normalized = only alphanumeric)
+    all_aliases_exact = set()
+    all_aliases_norm = set()
+    for tbl_config in TABLES.values():
+        for alias in tbl_config.get('aliases', {}):
+            all_aliases_exact.add(alias.lower())
+            all_aliases_norm.add(re.sub(r'[^a-z0-9]', '', alias.lower()))
+        for field in tbl_config.get('aliases', {}).values():
+            all_aliases_exact.add(field.lower())
+            all_aliases_norm.add(re.sub(r'[^a-z0-9]', '', field.lower()))
+
+    _FIELD_PATTERN = re.compile(
+        r'^(case_?id|patient_?id|pid|fallid|gender|geschlecht|'
+        r'datum|date|timestamp|ward|station|diagnosis|admission|discharge|'
+        r'medication|dose|unit|sodium|potassium|creatinine|glucose|'
+        r'hemoglobin|albumin|crp|lactate|e[02]i\d+|sid|account|bilirubin|'
+        r'inr|wbc|platelets|alt|ast|egfr|weight|height|bmi|ward|'
+        r'report_?text|nursing|shift)$',
+        re.IGNORECASE,
+    )
+
+    def _val_matches_alias(v):
+        vl = v.lower()
+        vnorm = re.sub(r'[^a-z0-9]', '', vl)
+        return (vl in all_aliases_exact
+                or vnorm in all_aliases_norm
+                or bool(_FIELD_PATTERN.match(vl)))
+
+    alias_matches = sum(1 for v in first_col_vals if _val_matches_alias(v))
+
+    # --- Signal 2: keyword containment (handles typos & compound names) ---
+    _KEYWORDS = re.compile(
+        r'(patient|case|fall|pid|gender|geschlecht|datum|date|'
+        r'admission|discharge|aufnahme|entlass|station|ward|'
+        r'sodium|potassium|natrium|kalium|creatinin|glucose|'
+        r'hemoglobin|albumin|bilirubin|lactate|diagnos|icd|'
+        r'medication|medikament|nursing|report|motion|device)',
+        re.IGNORECASE,
+    )
+    keyword_matches = sum(
+        1 for v in first_col_vals if _KEYWORDS.search(v)
+    )
+
+    n = len(first_col_vals)
+    alias_ratio = alias_matches / n
+    keyword_ratio = keyword_matches / n
+
+    # --- Signal 3: structural — first col all text, rest look like data ---
+    non_first = df.iloc[:, 1:]
+    all_vals_flat = [str(v).strip() for v in non_first.values.flatten()
+                     if str(v).strip() not in ('', 'nan')]
+    numeric_count = sum(
+        1 for v in all_vals_flat
+        if re.match(r'^-?\d+([.,]\d+)?$', v)
+    )
+    structural_score = (numeric_count / len(all_vals_flat)) if all_vals_flat else 0
+
+    # Combine: pass if alias OR keyword evidence is strong,
+    # optionally boosted by structural signal
+    combined = alias_ratio + keyword_ratio * 0.5 + structural_score * 0.2
+    return combined >= 0.45
+
+
+def _fix_transposed(df):
+    """Transpose a flipped DataFrame: first column → headers, columns → rows.
+
+    Returns the corrected DataFrame (normal orientation).
+    """
+    # Use first column as the new index (field names), then transpose
+    try:
+        first_col = df.columns[0]
+        df2 = df.set_index(first_col)
+        df2 = df2.T.reset_index(drop=True)
+        # Clean up column names
+        df2.columns = [str(c).strip() for c in df2.columns]
+        logger.info('Transposed file detected and corrected: %d rows × %d cols',
+                    len(df2), len(df2.columns))
+        return df2
+    except Exception as e:
+        logger.warning('Transpose fix failed: %s', e)
+        return df
+
+
+# ---------------------------------------------------------------------------
 # epaAC long-format → wide-format pivoting
 # ---------------------------------------------------------------------------
 
@@ -572,6 +681,11 @@ def upload_and_normalize(uploaded_files):
 
         # Read into DataFrame (with no-header detection)
         df, had_no_headers = _read_uploaded_file(uf)
+
+        # Detect and fix transposed files (field names in first column)
+        if not df.empty and not had_no_headers and _is_transposed(df):
+            df = _fix_transposed(df)
+
         if df.empty:
             session['files'].append({
                 'name': filename,
