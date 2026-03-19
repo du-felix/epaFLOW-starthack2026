@@ -1,5 +1,5 @@
 import { useState, useCallback, useMemo, useRef } from 'react'
-import { uploadAndNormalize, editRow, bulkEdit, exportCleanUrl, exportClinicZipUrl, reflagTable } from '../api'
+import { uploadAndNormalize, editRow, bulkEdit, exportCleanUrl, exportClinicZipUrl, exportMegaUrl, reflagTable } from '../api'
 
 const TABLE_LABELS = {
   import_labs_data: 'Lab Results',
@@ -276,6 +276,10 @@ export default function NormalizeFlag() {
                     {c.name}
                   </a>
                 ))}
+                <a className="btn small outline nf-mega-export-btn"
+                   href={exportMegaUrl(session.session_id)} download>
+                  All Tables Merged (CSV)
+                </a>
               </div>
             </div>
           )}
@@ -293,6 +297,11 @@ export default function NormalizeFlag() {
             <button className="btn small outline" onClick={() => { setSession(null); setActiveTable(null); setPendingEdits({}); setClinicFilter('') }}>
               Upload New
             </button>
+            {!session.clinics?.length && (
+              <a className="btn small outline" href={exportMegaUrl(session.session_id)} download>
+                Export All Merged (CSV)
+              </a>
+            )}
           </div>
 
           {/* Table tabs */}

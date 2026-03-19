@@ -519,7 +519,7 @@ def _expand_ac_aliases():
                 ac[epa_vo] = cand
                 break
 
-    # 3. German/English labels from IID-SID-ITEM.csv
+    # 3. German/English labels + SID codes from IID-SID-ITEM.csv
     for _, row in iid.iterrows():
         iid_val = str(row['ItmIID']).strip()
         m = re.match(r'^E([02])_I_(\d+)$', iid_val)
@@ -530,6 +530,13 @@ def _expand_ac_aliases():
         field = prefix + num
         if field not in model_fields:
             continue
+
+        # Add SID code as alias (e.g. "00_14" → "e0i014")
+        sid_val = str(row.get('ItmSID', '')).strip()
+        if sid_val and sid_val != 'nan' and sid_val not in ac:
+            ac[sid_val] = field
+            _SID_TO_FIELD[sid_val] = field
+
         for lang_col in ('ItmName255_DE', 'ItmName255_EN'):
             name = str(row.get(lang_col, '')).strip()
             if name and name != 'nan':
@@ -538,10 +545,18 @@ def _expand_ac_aliases():
                     ac[key] = field
 
 
+# SID code → model field lookup (populated by _expand_ac_aliases)
+_SID_TO_FIELD = {}
+
 try:
     _expand_ac_aliases()
 except Exception:
     pass  # Non-fatal: static aliases remain
+
+
+def get_sid_to_field_map():
+    """Return the SID→model field mapping built from IID-SID-ITEM.csv."""
+    return dict(_SID_TO_FIELD)
 
 
 def map_columns(source_columns, table_name):

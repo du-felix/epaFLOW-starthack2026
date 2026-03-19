@@ -1,5 +1,5 @@
 import { useState, useCallback, useMemo, useRef } from 'react'
-import { uploadAndNormalize, updateMapping, exportMappedUrl, exportClinicZipUrl, getAvailableFields, editRow, bulkEdit, reflagTable } from '../api'
+import { uploadAndNormalize, updateMapping, exportMappedUrl, exportClinicZipUrl, exportMegaUrl, getAvailableFields, editRow, bulkEdit, reflagTable } from '../api'
 
 const CLINIC_COLORS = ['#4f8cff', '#34d399', '#f59e42', '#ef4444', '#a78bfa', '#f472b6', '#facc15', '#38bdf8']
 
@@ -287,6 +287,10 @@ export default function MappingView() {
                     {c.name} ({c.files.length} files, {c.total_rows} rows)
                   </a>
                 ))}
+                <a className="btn small outline nf-mega-export-btn"
+                   href={exportMegaUrl(session.session_id)} download>
+                  All Tables Merged (CSV)
+                </a>
               </div>
             </div>
           )}

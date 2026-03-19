@@ -327,6 +327,20 @@ def export_clinic_zip_view(request, session_id, clinic_name):
     return response
 
 
+@api_view(['GET'])
+def export_mega_view(request, session_id):
+    """Download all clean data merged into one CSV."""
+    from .ingestion.normalize_service import export_mega_csv
+
+    csv_str, info = export_mega_csv(session_id)
+    if csv_str is None:
+        return Response({'error': info}, status=404)
+
+    response = HttpResponse(csv_str, content_type='text/csv')
+    response['Content-Disposition'] = f'attachment; filename="{info}"'
+    return response
+
+
 @api_view(['POST'])
 def reflag_view(request):
     """Re-run flagging on a session table."""

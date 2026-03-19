@@ -32,6 +32,7 @@ from .normalizer import (
 from .reader import read_file
 from .schema import (
     TABLES, detect_table, map_columns, infer_columns, has_real_headers,
+    get_sid_to_field_map,
 )
 
 logger = logging.getLogger(__name__)
@@ -117,6 +118,89 @@ def _detect_table_from_filename(filename):
         if pattern in base:
             return _FILENAME_TABLE_HINTS[pattern]
     return None
+
+
+# ---------------------------------------------------------------------------
+# epaAC long-format → wide-format pivoting
+# ---------------------------------------------------------------------------
+
+_AC_LONG_HEADER_COLS = {'fallid', 'pid', 'einschätzung', 'aufnahme',
+                        'entlassund', 'station', 'account'}
+_AC_LONG_SID_COL = 'sid'
+_AC_LONG_VAL_COL = 'sid_value'
+
+
+def _is_ac_long_format(df):
+    """Check if a DataFrame is epaAC long format (9 cols with SID/SID_value)."""
+    cols = {str(c).strip().lower() for c in df.columns}
+    return (_AC_LONG_SID_COL in cols and _AC_LONG_VAL_COL in cols
+            and len(df.columns) <= 12)
+
+
+def _pivot_ac_long_to_wide(df):
+    """Pivot epaAC long format (one SID per row) to wide format (one row per
+    assessment with SID values as columns).
+
+    Groups by (FallID, PID, Einschätzung, Aufnahme, Entlassund, Station,
+    Account) and maps each SID to its E0I/E2I field name.
+
+    Returns a wide DataFrame ready for normal normalization.
+    """
+    sid_map = get_sid_to_field_map()
+    if not sid_map:
+        logger.warning('SID→field map is empty; cannot pivot epaAC long format')
+        return df
+
+    # Normalize column names for lookup
+    col_lower = {str(c).strip().lower(): c for c in df.columns}
+    sid_col = col_lower.get(_AC_LONG_SID_COL)
+    val_col = col_lower.get(_AC_LONG_VAL_COL)
+    if not sid_col or not val_col:
+        return df
+
+    # Identify header columns (everything except SID and SID_value)
+    header_cols = [c for c in df.columns
+                   if str(c).strip().lower() not in {_AC_LONG_SID_COL,
+                                                     _AC_LONG_VAL_COL}]
+
+    # Group by header columns to form assessments
+    groups = {}
+    for _, row in df.iterrows():
+        # Build group key from header columns
+        key_parts = tuple(str(row.get(c, '')).strip() for c in header_cols)
+        if key_parts not in groups:
+            groups[key_parts] = {c: row[c] for c in header_cols}
+
+        sid = str(row[sid_col]).strip()
+        val = str(row[val_col]).strip() if pd.notna(row[val_col]) else ''
+
+        # Map SID to field name
+        field = sid_map.get(sid)
+        if field:
+            groups[key_parts][field] = val
+        else:
+            # Keep unmapped SIDs as-is (they might be sub-SIDs with values)
+            groups[key_parts][sid] = val
+
+    if not groups:
+        return df
+
+    wide_rows = list(groups.values())
+    wide_df = pd.DataFrame(wide_rows).fillna('')
+
+    # Rename header columns to their alias targets
+    ac_aliases = TABLES['import_ac_data']['aliases']
+    alias_lower = {k.lower(): v for k, v in ac_aliases.items()}
+    rename_map = {}
+    for c in header_cols:
+        target = alias_lower.get(str(c).strip().lower())
+        if target and c in wide_df.columns:
+            rename_map[c] = target
+    wide_df.rename(columns=rename_map, inplace=True)
+
+    logger.info('Pivoted epaAC long format: %d rows → %d assessments, %d columns',
+                len(df), len(wide_df), len(wide_df.columns))
+    return wide_df
 
 
 # ---------------------------------------------------------------------------
@@ -438,6 +522,11 @@ def upload_and_normalize(uploaded_files):
             })
             continue
 
+        # Pivot epaAC long format (SID/SID_value rows → wide columns)
+        if table_name == 'import_ac_data' and _is_ac_long_format(df):
+            df = _pivot_ac_long_to_wide(df)
+            had_no_headers = False  # wide df has proper column names
+
         config = TABLES[table_name]
 
         # Full mapping chain: alias → LLM → infer
@@ -751,12 +840,11 @@ def edit_row(session_id, table_name, row_index, field, value):
     row['normalized'][field] = _normalize_single_value(field, value, config)
     row['edited'] = True
 
-    # Re-flag this row (clear old single-row flags, keep cross-row for now)
-    row['flags'] = _flag_row(
-        row['normalized'], row['original'], mapping, config
-    )
-
-    # Re-run cross-row flagging on entire table
+    # Re-flag ALL rows (an edit can affect other rows via cross-row checks)
+    for r in table_data['rows']:
+        r['flags'] = _flag_row(
+            r['normalized'], r['original'], mapping, config
+        )
     _flag_cross_row(table_data['rows'], config)
     for r in table_data['rows']:
         _update_is_clean(r)
@@ -797,13 +885,11 @@ def bulk_edit(session_id, table_name, edits):
         row['edited'] = True
         rows_updated.add(ri)
 
-    # Re-flag all edited rows individually
-    for ri in rows_updated:
-        rows[ri]['flags'] = _flag_row(
-            rows[ri]['normalized'], rows[ri]['original'], mapping, config
+    # Re-flag ALL rows (edits can affect other rows via cross-row checks)
+    for r in rows:
+        r['flags'] = _flag_row(
+            r['normalized'], r['original'], mapping, config
         )
-
-    # Cross-row flagging once
     _flag_cross_row(rows, config)
     for r in rows:
         _update_is_clean(r)
@@ -904,11 +990,103 @@ def export_clean_csv(session_id, table_name):
     return output.getvalue(), columns
 
 
+def _derive_case_data(session):
+    """Derive case_data from all other cleaned tables in the session.
+
+    Extracts unique case_id + patient_id pairs and enriches with data from
+    other tables: ICD codes, admission/discharge dates, ward, demographics.
+
+    Returns list of dicts with case_data fields.
+    """
+    cases = {}  # case_id → {field: value}
+
+    for table_name, table_data in session['tables'].items():
+        for row in table_data['rows']:
+            if not row['is_clean']:
+                continue
+            n = row['normalized']
+
+            cid = n.get('case_id')
+            if not cid:
+                continue
+
+            if cid not in cases:
+                cases[cid] = {
+                    'case_id': cid,
+                    'patient_id': n.get('patient_id', ''),
+                }
+
+            c = cases[cid]
+
+            # Fill patient_id if missing
+            if not c['patient_id'] and n.get('patient_id'):
+                c['patient_id'] = n['patient_id']
+
+            # ICD data
+            if table_name == 'import_icd10_data':
+                for f in ('primary_icd10_code', 'primary_icd10_description_en',
+                          'secondary_icd10_codes', 'ops_codes', 'ward',
+                          'admission_date', 'discharge_date',
+                          'length_of_stay_days'):
+                    if n.get(f) and not c.get(f):
+                        c[f] = n[f]
+
+            # Medication data → ward, admission
+            if table_name == 'import_medication_inpatient_data':
+                for f in ('ward', 'admission_datetime', 'discharge_datetime'):
+                    target = f.replace('_datetime', '_date')
+                    if n.get(f) and not c.get(target):
+                        c[target] = n[f]
+
+            # Nursing data → ward
+            if table_name == 'import_nursing_daily_reports_data':
+                if n.get('ward') and not c.get('ward'):
+                    c['ward'] = n['ward']
+
+            # epaAC data → assessment info
+            if table_name == 'import_ac_data':
+                if n.get('e0i014') and not c.get('weight'):
+                    c['weight'] = n['e0i014']
+                if n.get('e0i015') and not c.get('height'):
+                    c['height'] = n['e0i015']
+                if n.get('e0i021') and not c.get('bmi'):
+                    c['bmi'] = n['e0i021']
+
+    return sorted(cases.values(), key=lambda x: str(x.get('case_id', '')))
+
+
+# Standard columns for the derived case_data CSV
+_CASE_DATA_COLUMNS = [
+    'case_id', 'patient_id', 'ward', 'admission_date', 'discharge_date',
+    'length_of_stay_days', 'primary_icd10_code',
+    'primary_icd10_description_en', 'secondary_icd10_codes', 'ops_codes',
+    'weight', 'height', 'bmi',
+]
+
+
+def _write_table_csv(table_data, filter_fn=None):
+    """Write rows from a table as CSV string. Optional filter_fn(row) → bool."""
+    mapping = table_data['mapping']
+    columns = sorted(set(mapping.values()))
+    rows = table_data['rows']
+    if filter_fn:
+        rows = [r for r in rows if filter_fn(r)]
+    if not rows:
+        return None
+    buf = io.StringIO()
+    writer = csv.DictWriter(buf, fieldnames=columns, extrasaction='ignore')
+    writer.writeheader()
+    for row in rows:
+        writer.writerow({k: (v if v is not None else '')
+                         for k, v in row['normalized'].items()})
+    return buf.getvalue()
+
+
 def export_clinic_zip(session_id, clinic_name):
     """Export all clean data for a clinic as a ZIP of CSV files.
 
-    Each table that has rows from the given clinic gets its own CSV file,
-    using the DB schema column names.
+    Includes one CSV per table (clean rows only) plus a derived case_data CSV
+    and a mega-merged CSV with all tables combined.
 
     Returns (zip_bytes, filename) or (None, error_message).
     """
@@ -924,35 +1102,106 @@ def export_clinic_zip(session_id, clinic_name):
 
     with zipfile.ZipFile(buf, 'w', zipfile.ZIP_DEFLATED) as zf:
         for table_name, table_data in session['tables'].items():
-            mapping = table_data['mapping']
-            columns = sorted(set(mapping.values()))
-
-            # Filter to clean rows belonging to this clinic
-            clinic_rows = [
-                r for r in table_data['rows']
-                if r.get('clinic') == clinic_name and r['is_clean']
-            ]
-            if not clinic_rows:
-                continue
-
-            csv_buf = io.StringIO()
-            writer = csv.DictWriter(
-                csv_buf, fieldnames=columns, extrasaction='ignore',
+            csv_str = _write_table_csv(
+                table_data,
+                filter_fn=lambda r, cn=clinic_name: (
+                    r.get('clinic') == cn and r['is_clean']
+                ),
             )
-            writer.writeheader()
-            for row in clinic_rows:
-                writer.writerow(
-                    {k: (v if v is not None else '')
-                     for k, v in row['normalized'].items()}
-                )
+            if csv_str:
+                zf.writestr(f'{safe_name}_{table_name}.csv', csv_str)
+                file_count += 1
 
-            zf.writestr(f'{safe_name}_{table_name}.csv', csv_buf.getvalue())
+        # Derived case_data CSV
+        case_rows = _derive_case_data(session)
+        # Filter to cases that appear in this clinic's data
+        clinic_case_ids = set()
+        for td in session['tables'].values():
+            for r in td['rows']:
+                if r.get('clinic') == clinic_name and r['is_clean']:
+                    cid = r['normalized'].get('case_id')
+                    if cid:
+                        clinic_case_ids.add(str(cid))
+        clinic_cases = [c for c in case_rows
+                        if str(c.get('case_id', '')) in clinic_case_ids]
+        if clinic_cases:
+            csv_buf = io.StringIO()
+            writer = csv.DictWriter(csv_buf, fieldnames=_CASE_DATA_COLUMNS,
+                                    extrasaction='ignore')
+            writer.writeheader()
+            for c in clinic_cases:
+                writer.writerow({k: c.get(k, '') for k in _CASE_DATA_COLUMNS})
+            zf.writestr(f'{safe_name}_case_data.csv', csv_buf.getvalue())
             file_count += 1
+
+        # Mega merged CSV (all tables + case_data in one file)
+        mega = _build_mega_csv(
+            session, clinic_name=clinic_name, case_rows=clinic_cases,
+        )
+        if mega:
+            zf.writestr(f'{safe_name}_ALL_MERGED.csv', mega)
 
     if file_count == 0:
         return None, f'No clean data found for {clinic_name}'
 
     return buf.getvalue(), f'{safe_name}_export.zip'
+
+
+def _build_mega_csv(session, clinic_name=None, case_rows=None):
+    """Build a single CSV merging all tables with a _table column."""
+    all_fields = set()
+    rows_out = []
+
+    for table_name, table_data in session['tables'].items():
+        mapping = table_data['mapping']
+        columns = set(mapping.values())
+        all_fields |= columns
+        for r in table_data['rows']:
+            if not r['is_clean']:
+                continue
+            if clinic_name and r.get('clinic') != clinic_name:
+                continue
+            row_dict = {'_table': table_name}
+            for k, v in r['normalized'].items():
+                if k in columns:
+                    row_dict[k] = v if v is not None else ''
+            rows_out.append(row_dict)
+
+    # Add case_data rows
+    if case_rows:
+        all_fields |= set(_CASE_DATA_COLUMNS)
+        for c in case_rows:
+            row_dict = {'_table': 'case_data'}
+            for k in _CASE_DATA_COLUMNS:
+                row_dict[k] = c.get(k, '')
+            rows_out.append(row_dict)
+
+    if not rows_out:
+        return None
+
+    all_fields = ['_table'] + sorted(all_fields)
+    buf = io.StringIO()
+    writer = csv.DictWriter(buf, fieldnames=all_fields, extrasaction='ignore')
+    writer.writeheader()
+    for r in rows_out:
+        writer.writerow(r)
+    return buf.getvalue()
+
+
+def export_mega_csv(session_id):
+    """Export all clean data across all tables as one merged CSV.
+
+    Returns (csv_string, filename) or (None, error_message).
+    """
+    session = _sessions.get(session_id)
+    if not session:
+        return None, 'Session not found'
+
+    case_rows = _derive_case_data(session)
+    mega = _build_mega_csv(session, case_rows=case_rows)
+    if not mega:
+        return None, 'No clean data to export'
+    return mega, 'all_tables_merged.csv'
 
 
 # ---------------------------------------------------------------------------
