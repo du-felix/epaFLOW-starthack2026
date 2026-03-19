@@ -32,3 +32,7 @@ export async function runCrossValidation() {
 export async function runRoundtripTest() {
   return request('/roundtrip/', { method: 'POST' })
 }
+
+export async function getImportLogs() {
+  return request('/import-logs/')
+}

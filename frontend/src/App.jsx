@@ -1,9 +1,11 @@
 import { useState, useEffect } from 'react'
 import './App.css'
 import Pipeline from './components/Pipeline'
+import Analytics from './components/Analytics'
 import { healthCheck } from './api'
 
 function App() {
+  const [page, setPage] = useState('pipeline')
   const [backendUp, setBackendUp] = useState(null)
 
   useEffect(() => {
@@ -18,7 +20,7 @@ function App() {
           <div className="logo-sub">Smart Health Data Mapping</div>
         </div>
         <nav className="nav">
-          <button className="nav-btn active">
+          <button className={`nav-btn ${page === 'pipeline' ? 'active' : ''}`} onClick={() => setPage('pipeline')}>
             <span className="nav-icon">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
                 <path d="M9 11l3 3L22 4"/>
@@ -26,6 +28,15 @@ function App() {
               </svg>
             </span>
             <span className="nav-label">Pipeline</span>
+          </button>
+          <button className={`nav-btn ${page === 'analytics' ? 'active' : ''}`} onClick={() => setPage('analytics')}>
+            <span className="nav-icon">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                <path d="M3 3v18h18" />
+                <path d="M7 16l4-8 4 4 4-6" />
+              </svg>
+            </span>
+            <span className="nav-label">Analytics</span>
           </button>
         </nav>
         <div className="sidebar-bottom">
@@ -36,7 +47,8 @@ function App() {
         </div>
       </aside>
       <main className="content">
-        <Pipeline />
+        {page === 'pipeline' && <Pipeline />}
+        {page === 'analytics' && <Analytics />}
       </main>
     </div>
   )

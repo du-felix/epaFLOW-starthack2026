@@ -1,5 +1,5 @@
-import { useState } from 'react'
-import { runPipeline, runVerification, runCrossValidation, runRoundtripTest, getStats } from '../api'
+import { useState, useEffect } from 'react'
+import { runPipeline, runVerification, runCrossValidation, runRoundtripTest, getStats, getImportLogs } from '../api'
 
 const TABLE_LABELS = {
   import_labs_data: 'Lab Results',
@@ -39,6 +39,13 @@ export default function Pipeline() {
   const [rtRunning, setRtRunning] = useState(false)
   const [rtResult, setRtResult] = useState(null)
   const [rtError, setRtError] = useState('')
+  const [recentLogs, setRecentLogs] = useState([])
+
+  // Load recent logs on mount and after any run completes
+  const refreshLogs = () => {
+    getImportLogs().then(res => setRecentLogs(res.logs?.slice(0, 5) || [])).catch(() => {})
+  }
+  useEffect(() => { refreshLogs() }, [])
   const [rtExpanded, setRtExpanded] = useState(null)
 
   const handleRun = async () => {
@@ -55,6 +62,7 @@ export default function Pipeline() {
       setError(e.message)
     }
     setRunning(false)
+    refreshLogs()
   }
 
   const handleVerify = async () => {
@@ -68,6 +76,7 @@ export default function Pipeline() {
       setVerifyError(e.message)
     }
     setVerifying(false)
+    refreshLogs()
   }
 
   const handleCrossValidate = async () => {
@@ -81,6 +90,7 @@ export default function Pipeline() {
       setCvError(e.message)
     }
     setValidating(false)
+    refreshLogs()
   }
 
   const handleRoundtrip = async () => {
@@ -94,6 +104,7 @@ export default function Pipeline() {
       setRtError(e.message)
     }
     setRtRunning(false)
+    refreshLogs()
   }
 
   const tables = result?.tables || {}
@@ -641,6 +652,35 @@ export default function Pipeline() {
             })}
           </div>
         </>
+      )}
+
+      {/* ── Recent Imports Log ── */}
+      {recentLogs.length > 0 && (
+        <div className="recent-imports">
+          <h2>Recent Imports</h2>
+          <div className="recent-list">
+            {recentLogs.map(log => {
+              const dateStr = new Date(log.started_at).toLocaleString()
+              return (
+                <div key={log.id} className="recent-item">
+                  <span className="log-type-dot" style={{ background: {
+                    pipeline: '#2563eb', verification: '#16a34a',
+                    cross_validation: '#ca8a04', roundtrip: '#7c3aed',
+                  }[log.run_type] || '#6b7280' }} />
+                  <span className="recent-type">{log.run_type_label}</span>
+                  <span className="recent-date">{dateStr}</span>
+                  <span className="recent-stats">
+                    {log.rows_inserted > 0 && <span className="badge ok">{log.rows_inserted.toLocaleString()} rows</span>}
+                    {log.rows_failed > 0 && <span className="badge failed">{log.rows_failed} rejected</span>}
+                    <span className={`badge ${log.status === 'ok' ? 'ok' : 'warn'}`}>
+                      {log.status === 'ok' ? 'Success' : 'Warning'}
+                    </span>
+                  </span>
+                </div>
+              )
+            })}
+          </div>
+        </div>
       )}
     </div>
   )
