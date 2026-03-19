@@ -58,9 +58,16 @@ def run_roundtrip_test(request):
 
 @api_view(['POST'])
 def run_clinic_harmonization(request):
-    """Run the clinic harmonization pipeline across all split clinic files."""
+    """Run the clinic harmonization pipeline across all split clinic files.
+
+    Query params:
+        dry_run=1  — run mapping/normalization but skip DB insertion
+        verbose=1  — include confidence math, full mapping dicts, unmapped column details
+    """
     from .ingestion.clinic_pipeline import run_clinic_harmonization as execute
-    results = execute()
+    dry_run = request.query_params.get('dry_run', '0') == '1'
+    verbose = request.query_params.get('verbose', '0') == '1'
+    results = execute(dry_run=dry_run, verbose=verbose)
     return Response(results)
 
 

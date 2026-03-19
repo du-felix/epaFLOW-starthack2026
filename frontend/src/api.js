@@ -33,6 +33,7 @@ export async function runRoundtripTest() {
   return request('/roundtrip/', { method: 'POST' })
 }
 
-export async function runClinicHarmonization() {
-  return request('/clinic-harmonize/', { method: 'POST' })
+export async function runClinicHarmonization({ dryRun = false } = {}) {
+  const params = 'verbose=1' + (dryRun ? '&dry_run=1' : '')
+  return request(`/clinic-harmonize/?${params}`, { method: 'POST' })
 }

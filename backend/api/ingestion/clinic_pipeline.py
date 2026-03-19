@@ -2,6 +2,8 @@
 
 Scans split_data_pat_case_altered for clinic_N_type files, infers column mappings
 from cell values, normalizes, and bulk-inserts into the DB.
+
+Supports dry_run mode (no DB writes) and verbose logging for full transparency.
 """
 import os
 import re
@@ -117,7 +119,7 @@ def _get_column_mapping(df, table_name, had_no_headers):
     return {}, {}, 'none'
 
 
-def _normalize_and_collect(df, mapping, table_name, source_clinic):
+def _normalize_and_collect(df, mapping, table_name, source_clinic, dry_run=False):
     """Normalize all rows and collect model instances for bulk insert.
 
     Returns (objects_list, stats_dict).
@@ -145,6 +147,10 @@ def _normalize_and_collect(df, mapping, table_name, source_clinic):
         # Add source_clinic
         normalized['source_clinic'] = source_clinic
 
+        if dry_run:
+            rows_ok += 1
+            continue
+
         # Build model instance
         field_map = {f.name: f for f in Model._meta.get_fields() if hasattr(f, 'column')}
         kwargs = {}
@@ -170,12 +176,86 @@ def _normalize_and_collect(df, mapping, table_name, source_clinic):
     return objects, {'rows_ok': rows_ok, 'rows_failed': rows_failed}
 
 
-def run_clinic_harmonization():
+def _build_confidence_breakdown(confidences):
+    """Build a detailed breakdown of how confidence was calculated.
+
+    Returns a dict with per-column scores and the weighted average formula.
+    """
+    if not confidences:
+        return {'columns': {}, 'formula': 'N/A', 'average': 0.0}
+
+    col_scores = {str(col): score for col, score in confidences.items()}
+    total = sum(confidences.values())
+    count = len(confidences)
+    avg = total / count
+
+    return {
+        'columns': col_scores,
+        'formula': f'sum({total:.2f}) / count({count}) = {avg:.4f}',
+        'average': round(avg, 4),
+    }
+
+
+def _build_mapped_column_samples(df, mapping, n=5):
+    """Build sample values for every mapped column.
+
+    Returns {source_col_str: [val1, val2, ...]} with up to n unique non-empty
+    samples, preserving order of first appearance.
+    """
+    samples = {}
+    for col, target in mapping.items():
+        vals = df[col].dropna().astype(str).tolist()
+        seen = set()
+        unique = []
+        for v in vals:
+            v = v.strip()
+            if v and v not in seen:
+                seen.add(v)
+                unique.append(v)
+                if len(unique) >= n:
+                    break
+        samples[str(col)] = unique
+    return samples
+
+
+def _build_unmapped_column_details(df, mapping):
+    """Build detailed info about unmapped/dropped columns including sample data."""
+    all_cols = list(df.columns)
+    mapped_keys = set(mapping.keys())
+    details = []
+
+    for col in all_cols:
+        if col in mapped_keys:
+            continue
+        vals = df[col].dropna().astype(str).tolist()
+        non_empty = [v for v in vals if v.strip()]
+        sample = non_empty[:5] if non_empty else []
+
+        details.append({
+            'column': str(col),
+            'total_rows': len(vals),
+            'non_empty_count': len(non_empty),
+            'sample_values': sample,
+            'reason': 'empty column' if not non_empty else 'no matching schema field',
+        })
+
+    return details
+
+
+def run_clinic_harmonization(dry_run=False, verbose=False):
     """Main entry point: scan clinic files, infer schemas, normalize, and insert.
+
+    Args:
+        dry_run: If True, skip all DB insertions. All mapping and normalization
+                 still runs, and the results dict shows what *would* happen.
+        verbose: If True, include detailed confidence breakdowns, full column
+                 mapping dictionaries, and unmapped column contents in output.
 
     Returns a results dict with per-clinic/per-table statistics.
     """
     results = {
+        'dry_run': dry_run,
+        'verbose': verbose,
         'clinics': {},
         'summary': {
             'total_files': 0,
@@ -184,6 +264,9 @@ def run_clinic_harmonization():
             'low_confidence_alerts': [],
         },
     }
+
+    if dry_run:
+        logger.info('[DRY RUN] Database insertion is DISABLED')
 
     if not os.path.isdir(CLINIC_DATA_DIR):
         results['error'] = f'Data directory not found: {CLINIC_DATA_DIR}'
@@ -200,6 +283,10 @@ def run_clinic_harmonization():
         if clinic not in clinic_files:
             clinic_files[clinic] = []
         clinic_files[clinic].append((fname, dtype, ext))
+
+    if verbose:
+        logger.info(f'Discovered {sum(len(v) for v in clinic_files.values())} '
+                     f'files across {len(clinic_files)} clinics')
 
     # Process each clinic
     for clinic in sorted(clinic_files.keys()):
@@ -228,10 +315,16 @@ def run_clinic_harmonization():
                     file_result['status'] = 'empty'
                     file_result['alerts'].append('File is empty or unreadable')
                     clinic_results[dtype] = file_result
+                    if verbose:
+                        logger.info(f'  [{fname}] EMPTY — skipping')
                     continue
 
                 if had_no_headers:
                     file_result['alerts'].append('No real headers detected; inferred from content')
+
+                if verbose:
+                    logger.info(f'  [{fname}] {len(df)} rows x {len(df.columns)} cols | '
+                                f'headers={"named" if not had_no_headers else "none/generic"}')
 
                 # Detect table type
                 # Use dtype hint to pick the right table
@@ -245,6 +338,8 @@ def run_clinic_harmonization():
                     file_result['status'] = 'skipped'
                     file_result['alerts'].append(f'Could not detect table type for {dtype}')
                     clinic_results[dtype] = file_result
+                    if verbose:
+                        logger.info(f'  [{fname}] SKIPPED — unknown table type')
                     continue
 
                 file_result['table'] = table_name
@@ -259,6 +354,8 @@ def run_clinic_harmonization():
                     file_result['status'] = 'no_mapping'
                     file_result['alerts'].append('Could not map any columns')
                     clinic_results[dtype] = file_result
+                    if verbose:
+                        logger.info(f'  [{fname}] NO MAPPING — 0 columns matched')
                     continue
 
                 # Compute average confidence
@@ -276,21 +373,60 @@ def run_clinic_harmonization():
                 mapped_cols = set(str(c) for c in mapping.keys())
                 file_result['unmapped_columns'] = sorted(all_cols - mapped_cols)
 
+                # Verbose: include full mapping dict and confidence breakdown
+                if verbose:
+                    file_result['column_mapping'] = {
+                        str(src): target for src, target in mapping.items()
+                    }
+                    file_result['confidence_breakdown'] = _build_confidence_breakdown(
+                        confidences)
+                    file_result['unmapped_column_details'] = _build_unmapped_column_details(
+                        df, mapping)
+                    file_result['mapped_column_samples'] = _build_mapped_column_samples(
+                        df, mapping)
+
+                    logger.info(
+                        f'  [{fname}] table={table_name} method={method} '
+                        f'mapped={len(mapping)}/{len(df.columns)} '
+                        f'avg_confidence={file_result["mapping_confidence"]}'
+                    )
+                    logger.info(f'    Column mapping: {file_result["column_mapping"]}')
+                    if file_result['unmapped_column_details']:
+                        for ud in file_result['unmapped_column_details']:
+                            logger.info(
+                                f'    UNMAPPED {ud["column"]}: '
+                                f'{ud["non_empty_count"]}/{ud["total_rows"]} non-empty | '
+                                f'reason={ud["reason"]} | '
+                                f'sample={ud["sample_values"]}'
+                            )
+                    conf_bd = file_result['confidence_breakdown']
+                    logger.info(f'    Confidence: {conf_bd["formula"]}')
+                    for col_name, score in conf_bd['columns'].items():
+                        target = file_result['column_mapping'].get(col_name, '?')
+                        logger.info(f'      {col_name} -> {target}: {score}')
+
                 # Normalize and collect objects
                 objects, stats = _normalize_and_collect(
-                    df, mapping, table_name, clinic)
+                    df, mapping, table_name, clinic, dry_run=dry_run)
 
-                # Bulk insert
-                if objects:
+                # Bulk insert (skipped in dry_run)
+                if objects and not dry_run:
                     Model = apps.get_model('api', TABLES[table_name]['model'])
                     Model.objects.bulk_create(objects, batch_size=1000)
 
                 file_result['rows_inserted'] = stats['rows_ok']
                 file_result['rows_failed'] = stats['rows_failed']
-                file_result['status'] = 'ok'
+                file_result['status'] = 'ok' if not dry_run else 'dry_run'
 
                 results['summary']['total_rows_inserted'] += stats['rows_ok']
                 results['summary']['total_rows_failed'] += stats['rows_failed']
+
+                if verbose:
+                    action = 'would insert' if dry_run else 'inserted'
+                    logger.info(
+                        f'  [{fname}] {action} {stats["rows_ok"]} rows, '
+                        f'{stats["rows_failed"]} failed'
+                    )
 
             except Exception as e:
                 file_result['status'] = 'error'
@@ -300,5 +436,11 @@ def run_clinic_harmonization():
             clinic_results[dtype] = file_result
 
         results['clinics'][clinic] = clinic_results
+
+    if dry_run:
+        results['summary']['note'] = (
+            'DRY RUN: No data was written to the database. '
+            'row counts show what would be inserted.'
+        )
 
     return results

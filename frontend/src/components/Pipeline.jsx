@@ -75,6 +75,9 @@ export default function Pipeline() {
   const [chResult, setChResult] = useState(null)
   const [chError, setChError] = useState('')
   const [chExpanded, setChExpanded] = useState(null)
+  const [chFileExpanded, setChFileExpanded] = useState(null)
+  const [chDryRun, setChDryRun] = useState(false)
+  const [chColExpanded, setChColExpanded] = useState(null)
 
   const handleRun = async () => {
     setRunning(true)
@@ -136,7 +139,7 @@ export default function Pipeline() {
     setChError('')
     setChResult(null)
     try {
-      const res = await runClinicHarmonization()
+      const res = await runClinicHarmonization({ dryRun: chDryRun })
       setChResult(res)
     } catch (e) {
       setChError(e.message)
@@ -599,10 +602,28 @@ export default function Pipeline() {
               <h2>Multi-Clinic Harmonization</h2>
               <p className="muted">Ingests data from 4 clinics with heterogeneous schemas (different headers, no headers, PDF). Uses content-based heuristics to infer column mappings.</p>
             </div>
-            <button className="btn primary" disabled={chRunning} onClick={handleClinicHarmonize}>
-              {chRunning ? <><span className="btn-spinner" /> Processing...</> : 'Run Harmonization'}
-            </button>
+            <div className="action-group">
+              <label className="toggle-label">
+                <input
+                  type="checkbox"
+                  checked={chDryRun}
+                  onChange={e => setChDryRun(e.target.checked)}
+                  disabled={chRunning}
+                />
+                <span className="toggle-text">Dry Run</span>
+                <span className="toggle-hint">(test without saving)</span>
+              </label>
+              <button className="btn primary" disabled={chRunning} onClick={handleClinicHarmonize}>
+                {chRunning ? <><span className="btn-spinner" /> Processing...</> : chDryRun ? 'Test Harmonization' : 'Run Harmonization'}
+              </button>
+            </div>
           </div>
+
+          {chResult?.dry_run && (
+            <div className="banner warn">
+              Dry Run: No data was written to the database. Row counts show what would be inserted.
+            </div>
+          )}
 
           {chRunning && <LoadingState text="Scanning clinic files, inferring schemas, normalizing data..." />}
           {chError && <div className="banner err">{chError}</div>}
@@ -645,33 +666,174 @@ export default function Pipeline() {
 
                       {isOpen && (
                         <div className="card-body">
-                          {Object.entries(files).map(([dtype, f]) => (
-                            <div key={dtype} className={`check-row ${f.status === 'ok' ? '' : 'check-fail'}`}>
-                              <div className="check-header">
-                                <span className={`check-badge ${f.status === 'ok' ? 'pass' : 'fail'}`}>
-                                  {f.status === 'ok' ? 'OK' : f.status?.toUpperCase()}
-                                </span>
-                                <span className="check-name">{f.filename}</span>
-                                {f.method && <span className={`tag ${f.method === 'alias' ? 'green' : 'blue'}`}>{f.method}</span>}
-                                {f.table && <span className="tag">{TABLE_LABELS[f.table] || f.table}</span>}
-                              </div>
-                              <div className="check-stats">
-                                <span className="check-stat"><strong>inserted:</strong> {(f.rows_inserted || 0).toLocaleString()}</span>
-                                {f.rows_failed > 0 && <span className="check-stat txt-red"><strong>failed:</strong> {f.rows_failed}</span>}
-                                <span className="check-stat"><strong>confidence:</strong> {(f.mapping_confidence * 100).toFixed(0)}%</span>
-                              </div>
-                              {f.alerts?.length > 0 && (
-                                <div className="check-samples">
-                                  {f.alerts.map((a, i) => <div key={i}>{a}</div>)}
+                          {Object.entries(files).map(([dtype, f]) => {
+                            const fileKey = `${clinicName}__${dtype}`
+                            const fileOpen = chFileExpanded === fileKey
+                            const confPct = (f.mapping_confidence * 100).toFixed(0)
+                            const confClass = f.mapping_confidence >= 0.9 ? 'high' : f.mapping_confidence >= 0.75 ? 'med' : 'low'
+                            const statusOk = f.status === 'ok' || f.status === 'dry_run'
+
+                            return (
+                              <div key={dtype} className={`check-row ${statusOk ? '' : 'check-fail'}`}>
+                                <div
+                                  className="check-header"
+                                  style={{ cursor: 'pointer' }}
+                                  onClick={() => setChFileExpanded(fileOpen ? null : fileKey)}
+                                >
+                                  <span className={`check-badge ${statusOk ? 'pass' : 'fail'}`}>
+                                    {statusOk ? 'OK' : f.status?.toUpperCase()}
+                                  </span>
+                                  <span className="check-name">{f.filename}</span>
+                                  {f.method && <span className={`tag ${f.method === 'alias' ? 'green' : 'blue'}`}>{f.method}</span>}
+                                  {f.table && <span className="tag">{TABLE_LABELS[f.table] || f.table}</span>}
+                                  <span className={`accuracy-pill ${confClass}`}>{confPct}%</span>
+                                  <span className="chevron" style={{ marginLeft: 'auto' }}>{fileOpen ? '\u25B2' : '\u25BC'}</span>
                                 </div>
-                              )}
-                              {f.unmapped_columns?.length > 0 && (
-                                <div className="check-samples">
-                                  <strong>Unmapped:</strong> {f.unmapped_columns.join(', ')}
+                                <div className="check-stats">
+                                  <span className="check-stat"><strong>inserted:</strong> {(f.rows_inserted || 0).toLocaleString()}</span>
+                                  {f.rows_failed > 0 && <span className="check-stat txt-red"><strong>failed:</strong> {f.rows_failed}</span>}
                                 </div>
-                              )}
-                            </div>
-                          ))}
+                                {f.alerts?.length > 0 && (
+                                  <div className="check-samples">
+                                    {f.alerts.map((a, i) => <div key={i}>{a}</div>)}
+                                  </div>
+                                )}
+
+                                {fileOpen && (
+                                  <div className="file-detail">
+                                    {/* ── Confidence Breakdown ── */}
+                                    {f.confidence_breakdown && (
+                                      <div className="subsection">
+                                        <h4>Confidence Score Calculation</h4>
+                                        <div className="check-samples">
+                                          <div className="confidence-formula">
+                                            <strong>Formula:</strong> <code>{f.confidence_breakdown.formula}</code>
+                                          </div>
+                                        </div>
+                                        <div className="tbl-wrap" style={{ marginTop: 10 }}>
+                                          <table className="tbl">
+                                            <thead>
+                                              <tr>
+                                                <th>Source Column</th>
+                                                <th>Mapped To</th>
+                                                <th>Weight</th>
+                                                <th></th>
+                                              </tr>
+                                            </thead>
+                                            <tbody>
+                                              {Object.entries(f.confidence_breakdown.columns || {}).map(([col, score]) => (
+                                                <tr key={col}>
+                                                  <td><code>{col}</code></td>
+                                                  <td><code>{f.column_mapping?.[col] || '—'}</code></td>
+                                                  <td style={{ fontWeight: 600, fontVariantNumeric: 'tabular-nums' }}>{score.toFixed(2)}</td>
+                                                  <td>
+                                                    <div className="mini-bar-wrap">
+                                                      <div className="mini-bar" style={{
+                                                        width: `${score * 100}%`,
+                                                        background: score >= 0.9 ? 'var(--green)' : score >= 0.7 ? 'var(--yellow)' : 'var(--red)',
+                                                      }} />
+                                                    </div>
+                                                  </td>
+                                                </tr>
+                                              ))}
+                                            </tbody>
+                                          </table>
+                                        </div>
+                                      </div>
+                                    )}
+
+                                    {/* ── Column Mapping Dictionary ── */}
+                                    {f.column_mapping && (
+                                      <div className="subsection">
+                                        <h4>Column Mapping <span className="muted">({Object.keys(f.column_mapping).length} columns)</span></h4>
+                                        <div className="tbl-wrap">
+                                          <table className="tbl">
+                                            <thead>
+                                              <tr>
+                                                <th>Source Column</th>
+                                                <th></th>
+                                                <th>Schema Field</th>
+                                                <th>Sample Data</th>
+                                              </tr>
+                                            </thead>
+                                            <tbody>
+                                              {Object.entries(f.column_mapping).map(([src, target]) => {
+                                                const samples = f.mapped_column_samples?.[src] || []
+                                                const colKey = `${fileKey}__${src}`
+                                                const isColOpen = chColExpanded === colKey
+                                                const previewCount = 2
+
+                                                return (
+                                                  <tr key={src} className={isColOpen ? 'row-expanded' : ''} style={{ cursor: samples.length > previewCount ? 'pointer' : undefined }} onClick={() => {
+                                                    if (samples.length > previewCount) setChColExpanded(isColOpen ? null : colKey)
+                                                  }}>
+                                                    <td><code>{src}</code></td>
+                                                    <td className="arrow">{'\u2192'}</td>
+                                                    <td><code>{target}</code></td>
+                                                    <td className="sample-cell">
+                                                      {samples.length === 0
+                                                        ? <span className="muted">{'\u2205'}</span>
+                                                        : <>
+                                                            <span className="sample-vals">
+                                                              {(isColOpen ? samples : samples.slice(0, previewCount)).map((v, vi) => (
+                                                                <span key={vi} className="sample-chip">{v}</span>
+                                                              ))}
+                                                            </span>
+                                                            {samples.length > previewCount && !isColOpen && (
+                                                              <span className="sample-more">+{samples.length - previewCount}</span>
+                                                            )}
+                                                          </>
+                                                      }
+                                                    </td>
+                                                  </tr>
+                                                )
+                                              })}
+                                            </tbody>
+                                          </table>
+                                        </div>
+                                      </div>
+                                    )}
+
+                                    {/* ── Unmapped / Dropped Columns ── */}
+                                    {f.unmapped_column_details?.length > 0 && (
+                                      <div className="subsection">
+                                        <h4>Unmapped / Dropped Columns <span className="muted">({f.unmapped_column_details.length})</span></h4>
+                                        <div className="tbl-wrap">
+                                          <table className="tbl tbl-error">
+                                            <thead>
+                                              <tr>
+                                                <th>Column</th>
+                                                <th>Non-Empty</th>
+                                                <th>Reason</th>
+                                                <th>Sample Values</th>
+                                              </tr>
+                                            </thead>
+                                            <tbody>
+                                              {f.unmapped_column_details.map((ud, i) => (
+                                                <tr key={i}>
+                                                  <td><code>{ud.column}</code></td>
+                                                  <td>{ud.non_empty_count} / {ud.total_rows}</td>
+                                                  <td>{ud.reason}</td>
+                                                  <td>{ud.sample_values?.length > 0 ? ud.sample_values.join(', ') : '\u2205'}</td>
+                                                </tr>
+                                              ))}
+                                            </tbody>
+                                          </table>
+                                        </div>
+                                      </div>
+                                    )}
+
+                                    {/* ── No verbose data message ── */}
+                                    {!f.confidence_breakdown && !f.column_mapping && (
+                                      <div className="check-samples">
+                                        No verbose detail available for this file.
+                                      </div>
+                                    )}
+                                  </div>
+                                )}
+                              </div>
+                            )
+                          })}
                         </div>
                       )}
                     </div>

@@ -216,6 +216,7 @@ TABLES = {
             'num_ex': 'bed_exit_detected_0_1',
             'mag_impact': 'impact_magnitude_g',
             'min_immob': 'post_fall_immobility_minutes',
+            'fall': 'fall_event_0_1',
         },
         'fingerprint': {'movement_index_0_100', 'micro_movements_count', 'bed_exit_detected_0_1'},
     },
@@ -277,6 +278,7 @@ TABLES = {
             'imp_mag': 'impact_magnitude_g',
             'occ': 'bed_occupied_0_1',
             'mov': 'movement_score_0_100',
+            'id': 'event_id',
         },
         'fingerprint': {'accel_x_m_s2', 'accelx', 'pressure_zone1_0_100', 'pressz1', 'device_id', 'deviceid'},
     },
@@ -638,10 +640,13 @@ def infer_columns(df, table_name=None):
 
     # Build column profiles
     col_profiles = {}
+    n_sample_rows = len(sample)
     for col in sample.columns:
         vals = sample[col].dropna().astype(str).tolist()
         clean_vals = [v.strip() for v in vals if v.strip()]
         col_profiles[col] = _profile_column(clean_vals)
+        col_profiles[col]['total_rows'] = n_sample_rows
+        col_profiles[col]['fill_rate'] = len(clean_vals) / max(n_sample_rows, 1)
 
     if table_name == 'import_labs_data':
         mapping, confidences = _infer_labs_columns(sample, col_profiles)
@@ -795,8 +800,8 @@ def _profile_column(vals):
                 profile['constant_value'] = round(nums[0], 2)
             if all(n == int(n) for n in nums):
                 profile['is_integer'] = True
-            if set(int(n) for n in nums) <= {0, 1}:
-                profile['is_binary'] = True
+                if set(int(n) for n in nums) <= {0, 1}:
+                    profile['is_binary'] = True
     except (ValueError, TypeError):
         pass
 
@@ -970,6 +975,24 @@ def _infer_labs_columns(sample, col_profiles):
                 if val_idx is None:
                     val_idx = cidx
 
+        # Positional fallback for mostly-empty flag columns:
+        # If no flag was found by content, the column immediately before
+        # ref_low is almost certainly the flag (pattern: value, flag, ref_low, ref_high)
+        if flag_idx is None:
+            check_idx = ref_low_idx - 1
+            if check_idx >= 0 and check_idx not in used_cols:
+                p = col_profiles[cols[check_idx]]
+                # Accept if column is empty or has very few values (sparse flags)
+                if p['count'] <= 2 or p['is_flag']:
+                    flag_idx = check_idx
+                    # Also re-check value: it should be 2 before ref_low
+                    if val_idx is None:
+                        check_val = ref_low_idx - 2
+                        if check_val >= 0 and check_val not in used_cols:
+                            vp = col_profiles[cols[check_val]]
+                            if vp['is_numeric'] and not vp['is_constant_num']:
+                                val_idx = check_val
+
         if flag_idx is not None:
             mapping[cols[flag_idx]] = flag_field
             confidences[cols[flag_idx]] = 0.9
@@ -1056,6 +1079,7 @@ def _infer_icd_columns(sample, col_profiles):
             confidences[col] = 0.9
             used.add(i)
         elif p['is_date'] and 'admission_date' not in mapping.values():
+            # Collect this and any adjacent date for semantic pairing later
             mapping[col] = 'admission_date'
             confidences[col] = 0.7
             used.add(i)
@@ -1117,11 +1141,47 @@ def _infer_icd_columns(sample, col_profiles):
                     confidences[col] = 0.5
                     used.add(i)
 
+    # Post-assignment: validate admission_date < discharge_date, swap if needed
+    _validate_date_pair(sample, mapping, 'admission_date', 'discharge_date')
+
     return mapping, confidences
+
+
+def _validate_date_pair(sample, mapping, earlier_field, later_field):
+    """Swap two mapped date columns if the 'earlier' field has later values.
+
+    Compares median parsed dates; swaps the mapping keys if reversed.
+    """
+    from .normalizer import normalize_date
+
+    earlier_col = None
+    later_col = None
+    for col, field in mapping.items():
+        if field == earlier_field:
+            earlier_col = col
+        elif field == later_field:
+            later_col = col
+
+    if earlier_col is None or later_col is None:
+        return
+
+    def _median_date(col):
+        vals = sample[col].dropna().astype(str).tolist()
+        parsed = sorted(d for v in vals[:20] if (d := normalize_date(v.strip())))
+        return parsed[len(parsed) // 2] if parsed else ''
+
+    med_earlier = _median_date(earlier_col)
+    med_later = _median_date(later_col)
+
+    if med_earlier and med_later and med_earlier > med_later:
+        # Swap: the "earlier" column actually has later dates
+        mapping[earlier_col] = later_field
+        mapping[later_col] = earlier_field
 
 
 def _infer_medication_columns(sample, col_profiles):
     """Infer column mapping for medication data."""
+    from .normalizer import normalize_date
     mapping = {}
     confidences = {}
     cols = list(sample.columns)
@@ -1163,10 +1223,15 @@ def _infer_medication_columns(sample, col_profiles):
             mapping[col] = 'route'
             confidences[col] = 0.9
             used.add(i)
-        elif p['is_dose_unit'] and 'dose_unit' not in mapping.values():
-            mapping[col] = 'dose_unit'
-            confidences[col] = 0.9
-            used.add(i)
+        elif p['is_dose_unit']:
+            if 'dose_unit' not in mapping.values():
+                mapping[col] = 'dose_unit'
+                confidences[col] = 0.9
+                used.add(i)
+            elif 'administered_unit' not in mapping.values():
+                mapping[col] = 'administered_unit'
+                confidences[col] = 0.8
+                used.add(i)
         elif p['is_frequency'] and 'frequency' not in mapping.values():
             mapping[col] = 'frequency'
             confidences[col] = 0.9
@@ -1199,26 +1264,45 @@ def _infer_medication_columns(sample, col_profiles):
                 used.add(i)
                 continue
 
-    # Third pass: datetime columns, dose, binary fields
-    date_fields = ['order_start_datetime', 'order_stop_datetime',
-                   'admission_datetime', 'discharge_datetime',
-                   'administration_datetime']
-    date_assigned = 0
+    # Third pass: datetime columns with semantic pairing
+    # Collect all date columns, then assign by comparing actual values.
+    date_cols = []
+    for i, col in enumerate(cols):
+        if i in used:
+            continue
+        p = col_profiles[col]
+        if p['is_date']:
+            # Compute a representative date for ordering
+            vals = sample[col].dropna().astype(str).tolist()
+            parsed = [normalize_date(v.strip()) for v in vals[:10] if v.strip()]
+            parsed = [d for d in parsed if d]
+            median_str = sorted(parsed)[len(parsed) // 2] if parsed else ''
+            date_cols.append((i, col, median_str))
 
+    # Sort by median date value to enable semantic pairing
+    date_cols.sort(key=lambda x: x[2])
+
+    # Assign date fields using semantic rules:
+    # Identify pairs: admission < discharge, order_start < order_stop
+    # administration_datetime is the odd one out (usually between order range)
+    if len(date_cols) >= 5:
+        # 5 date columns: assign by sorted order
+        # Typical chronological order:
+        # admission, order_start, administration, order_stop, discharge
+        # But pairs are: (admission, discharge), (order_start, order_stop)
+        # Strategy: find the two widest-span pairs, the remaining is administration
+        _assign_medication_dates_semantic(date_cols, mapping, confidences, used, sample)
+    elif len(date_cols) >= 2:
+        # Fewer dates: assign pairs, earlier = start, later = end
+        _assign_medication_dates_simple(date_cols, mapping, confidences, used)
+
+    # Non-date fields: admin_status, dose, binary
     for i, col in enumerate(cols):
         if i in used:
             continue
         p = col_profiles[col]
 
-        if p['is_date']:
-            # Try to assign datetime fields in order found
-            remaining_dates = [f for f in date_fields if f not in mapping.values()]
-            if remaining_dates:
-                mapping[col] = remaining_dates[0]
-                confidences[col] = 0.6
-                used.add(i)
-                date_assigned += 1
-        elif p['is_admin_status'] and 'administration_status' not in mapping.values():
+        if p['is_admin_status'] and 'administration_status' not in mapping.values():
             mapping[col] = 'administration_status'
             confidences[col] = 0.8
             used.add(i)
@@ -1236,14 +1320,17 @@ def _infer_medication_columns(sample, col_profiles):
             confidences[col] = 0.6
             used.add(i)
 
-    # Remaining text columns: indication, note, etc.
+    # Remaining text columns: indication, note, medication_name
     for i, col in enumerate(cols):
         if i in used:
             continue
         p = col_profiles[col]
         if p['mean_len'] > 5 and not p['is_numeric'] and not p['is_date']:
-            vals = sample[col].dropna().astype(str).tolist()
-            if 'indication' not in mapping.values():
+            if 'medication_name' not in mapping.values() and p['is_medication_name']:
+                mapping[col] = 'medication_name'
+                confidences[col] = 0.6
+                used.add(i)
+            elif 'indication' not in mapping.values():
                 mapping[col] = 'indication'
                 confidences[col] = 0.5
                 used.add(i)
@@ -1252,7 +1339,127 @@ def _infer_medication_columns(sample, col_profiles):
                 confidences[col] = 0.5
                 used.add(i)
 
+    # Gap-fill: assign completely-empty columns to remaining unassigned fields.
+    # In medication data, sparse columns are typically 'note' or 'administered_unit'.
+    all_med_fields = {
+        'record_type', 'patient_id', 'encounter_id', 'ward',
+        'admission_datetime', 'discharge_datetime', 'order_id', 'order_uuid',
+        'medication_code_atc', 'medication_name', 'route', 'dose', 'dose_unit',
+        'frequency', 'order_start_datetime', 'order_stop_datetime',
+        'is_prn_0_1', 'indication', 'prescriber_role', 'order_status',
+        'administration_datetime', 'administered_dose', 'administered_unit',
+        'administration_status', 'note',
+    }
+    mapped_fields = set(mapping.values())
+    unmapped_fields = sorted(all_med_fields - mapped_fields)
+
+    for i, col in enumerate(cols):
+        if i in used or not unmapped_fields:
+            continue
+        p = col_profiles[col]
+        if p['count'] == 0:
+            # Assign to most likely remaining field
+            if 'note' in unmapped_fields:
+                mapping[col] = 'note'
+                confidences[col] = 0.6
+                used.add(i)
+                unmapped_fields.remove('note')
+            elif 'administered_unit' in unmapped_fields:
+                mapping[col] = 'administered_unit'
+                confidences[col] = 0.6
+                used.add(i)
+                unmapped_fields.remove('administered_unit')
+            elif unmapped_fields:
+                mapping[col] = unmapped_fields[0]
+                confidences[col] = 0.5
+                used.add(i)
+                unmapped_fields.pop(0)
+
     return mapping, confidences
+
+
+def _assign_medication_dates_semantic(date_cols, mapping, confidences, used, sample):
+    """Assign 5 medication datetime fields using value-based semantic pairing.
+
+    Identifies (admission, discharge) and (order_start, order_stop) pairs by
+    finding which pair of dates spans the longest period, then assigns the
+    remaining datetime as administration_datetime.
+    """
+    from .normalizer import normalize_date
+
+    if len(date_cols) < 5:
+        _assign_medication_dates_simple(date_cols, mapping, confidences, used)
+        return
+
+    # For each date column, compute median parsed datetime for comparison
+    col_medians = {}
+    for i, col, med_str in date_cols:
+        col_medians[col] = med_str
+
+    # Try all ways to pick 2 pairs from 5 columns and find the best assignment.
+    # The key constraint: admission < discharge, order_start < order_stop.
+    # We sort by median and use heuristics:
+    # - The pair with the widest span is likely (admission, discharge) since
+    #   hospital stays span days while order windows can be shorter.
+    # - administration_datetime is typically a single point in time.
+    import itertools
+    best_score = -1
+    best_assignment = None
+
+    cols_list = [(i, col, med) for i, col, med in date_cols[:5]]
+
+    for perm in itertools.permutations(range(5)):
+        # perm maps: [admission, discharge, order_start, order_stop, administration]
+        a_med = cols_list[perm[0]][2]  # admission
+        d_med = cols_list[perm[1]][2]  # discharge
+        os_med = cols_list[perm[2]][2]  # order_start
+        oe_med = cols_list[perm[3]][2]  # order_stop
+
+        score = 0
+        # admission < discharge
+        if a_med and d_med and a_med <= d_med:
+            score += 2
+        # order_start < order_stop
+        if os_med and oe_med and os_med <= oe_med:
+            score += 2
+        # admission <= order_start (orders happen during stay)
+        if a_med and os_med and a_med <= os_med:
+            score += 1
+        # order_stop <= discharge (orders end before discharge)
+        if oe_med and d_med and oe_med <= d_med:
+            score += 1
+
+        if score > best_score:
+            best_score = score
+            best_assignment = perm
+
+    fields = ['admission_datetime', 'discharge_datetime',
+              'order_start_datetime', 'order_stop_datetime',
+              'administration_datetime']
+
+    if best_assignment:
+        for field_idx, col_idx in enumerate(best_assignment):
+            i, col, _ = cols_list[col_idx]
+            mapping[col] = fields[field_idx]
+            confidences[col] = 0.75
+            used.add(i)
+    else:
+        _assign_medication_dates_simple(date_cols, mapping, confidences, used)
+
+
+def _assign_medication_dates_simple(date_cols, mapping, confidences, used):
+    """Assign datetime fields in sorted chronological order as fallback."""
+    date_fields = ['admission_datetime', 'discharge_datetime',
+                   'order_start_datetime', 'order_stop_datetime',
+                   'administration_datetime']
+    # Sort by median date value
+    sorted_cols = sorted(date_cols, key=lambda x: x[2])
+    remaining = [f for f in date_fields if f not in mapping.values()]
+    for idx, (i, col, _) in enumerate(sorted_cols):
+        if idx < len(remaining):
+            mapping[col] = remaining[idx]
+            confidences[col] = 0.6
+            used.add(i)
 
 
 def _infer_nursing_columns(sample, col_profiles):
@@ -1322,31 +1529,30 @@ def _infer_device_columns(sample, col_profiles):
         p = col_profiles[col]
         if p['is_binary']:
             if 'bed_exit_detected_0_1' not in mapping.values():
-                # First binary -> bed_exit, second -> fall
                 mapping[col] = 'bed_exit_detected_0_1'
-                confidences[col] = 0.6
+                confidences[col] = 0.8
                 used.add(i)
             elif 'fall_event_0_1' not in mapping.values():
                 mapping[col] = 'fall_event_0_1'
-                confidences[col] = 0.6
+                confidences[col] = 0.8
                 used.add(i)
         elif p['num_range']:
             lo, hi = p['num_range']
             if hi <= 100 and lo >= 0 and not p['is_integer'] and 'movement_index_0_100' not in mapping.values():
                 mapping[col] = 'movement_index_0_100'
-                confidences[col] = 0.7
+                confidences[col] = 0.8
                 used.add(i)
             elif p['is_integer'] and hi < 100 and 'micro_movements_count' not in mapping.values():
                 mapping[col] = 'micro_movements_count'
-                confidences[col] = 0.7
+                confidences[col] = 0.8
                 used.add(i)
             elif not p['is_binary'] and 'impact_magnitude_g' not in mapping.values():
                 mapping[col] = 'impact_magnitude_g'
-                confidences[col] = 0.5
+                confidences[col] = 0.7
                 used.add(i)
             elif 'post_fall_immobility_minutes' not in mapping.values():
                 mapping[col] = 'post_fall_immobility_minutes'
-                confidences[col] = 0.5
+                confidences[col] = 0.7
                 used.add(i)
 
     return mapping, confidences
@@ -1392,6 +1598,7 @@ def _infer_device_1hz_columns(sample, col_profiles):
     pressure_candidates = []
     binary_candidates = []
     score_candidates = []
+    impact_candidates = []
 
     for i, col in numeric_cols:
         p = col_profiles[col]
@@ -1401,51 +1608,137 @@ def _infer_device_1hz_columns(sample, col_profiles):
             lo, hi = p['num_range']
             if lo < 0 or (0 <= lo < 1 and hi < 12):
                 accel_candidates.append((i, col))
+            elif 7 < lo and hi < 12 and not p['is_integer']:
+                # Tight cluster in 7-12 range — accel_z (gravity ~9.8g)
+                accel_candidates.append((i, col))
             elif 0 <= lo <= 100 and 0 <= hi <= 100 and not p['is_integer']:
                 if hi > 1.5:  # not accel magnitude
                     pressure_candidates.append((i, col))
                 else:
                     accel_candidates.append((i, col))
             elif not p['is_integer']:
-                score_candidates.append((i, col))
+                # Distinguish movement_score (dense, 0-30) from impact_magnitude (sparse)
+                # movement_score is present in nearly every row; impact only during falls
+                fill = p.get('fill_rate', 0)
+                if hi <= 30 and lo >= 0:
+                    if fill >= 0.7:
+                        score_candidates.append((i, col))
+                    else:
+                        impact_candidates.append((i, col))
+                else:
+                    score_candidates.append((i, col))
 
-    # Assign accel fields
+    # Assign accel fields — negative values are highly distinctive
     accel_fields = ['accel_x_m_s2', 'accel_y_m_s2', 'accel_z_m_s2', 'accel_magnitude_g']
+    has_negative = any(col_profiles[col]['num_range'][0] < 0
+                       for _, col in accel_candidates if col_profiles[col]['num_range'])
+    accel_conf = 0.85 if has_negative else 0.75
     for idx, (i, col) in enumerate(accel_candidates[:len(accel_fields)]):
         mapping[col] = accel_fields[idx]
-        confidences[col] = 0.7
+        confidences[col] = accel_conf
         used.add(i)
 
-    # Assign pressure zones
+    # Assign pressure zones — must be exactly 4 adjacent columns.
+    # If we have more than 4 candidates, find the best cluster of 4 adjacent
+    # ones and move extras to score_candidates (likely movement_score).
     pz_fields = ['pressure_zone1_0_100', 'pressure_zone2_0_100',
                  'pressure_zone3_0_100', 'pressure_zone4_0_100']
+    if len(pressure_candidates) > 4:
+        # Find best cluster of 4 adjacent columns
+        best_cluster = None
+        best_gap = float('inf')
+        indices = [i for i, _ in pressure_candidates]
+        for start in range(len(pressure_candidates) - 3):
+            cluster = pressure_candidates[start:start + 4]
+            gap = cluster[3][0] - cluster[0][0]  # span of column indices
+            if gap < best_gap:
+                best_gap = gap
+                best_cluster = cluster
+        if best_cluster:
+            cluster_set = {i for i, _ in best_cluster}
+            extras = [(i, col) for i, col in pressure_candidates if i not in cluster_set]
+            pressure_candidates = best_cluster
+            # Extras with high fill rate are movement_score candidates
+            for i, col in extras:
+                p = col_profiles[col]
+                fill = p.get('fill_rate', 0)
+                if fill >= 0.7:
+                    score_candidates.append((i, col))
+                else:
+                    impact_candidates.append((i, col))
+
+    pz_conf = 0.85 if len(pressure_candidates) >= 4 else 0.75
     for idx, (i, col) in enumerate(pressure_candidates[:len(pz_fields)]):
         mapping[col] = pz_fields[idx]
-        confidences[col] = 0.7
+        confidences[col] = pz_conf
         used.add(i)
 
-    # Assign binary fields
+    # Assign binary fields — 0/1 pattern is reliable
     binary_fields = ['bed_occupied_0_1', 'bed_exit_event_0_1',
                      'bed_return_event_0_1', 'fall_event_0_1']
+    binary_conf = 0.8 if len(binary_candidates) >= 3 else 0.7
     for idx, (i, col) in enumerate(binary_candidates[:len(binary_fields)]):
         mapping[col] = binary_fields[idx]
-        confidences[col] = 0.6
+        confidences[col] = binary_conf
         used.add(i)
 
     # Movement score
     if score_candidates and 'movement_score_0_100' not in mapping.values():
         i, col = score_candidates[0]
         mapping[col] = 'movement_score_0_100'
-        confidences[col] = 0.7
+        confidences[col] = 0.8
         used.add(i)
 
-    # Impact magnitude (remaining numeric that isn't assigned)
+    # Impact magnitude
+    if impact_candidates and 'impact_magnitude_g' not in mapping.values():
+        i, col = impact_candidates[0]
+        mapping[col] = 'impact_magnitude_g'
+        confidences[col] = 0.75
+        used.add(i)
+
+    # Fallback: remaining unassigned numeric → impact_magnitude
     for i, col in numeric_cols:
         if i not in used and 'impact_magnitude_g' not in mapping.values():
             mapping[col] = 'impact_magnitude_g'
-            confidences[col] = 0.5
+            confidences[col] = 0.65
             used.add(i)
             break
+
+    # Gap-fill: assign completely-empty columns to remaining unassigned fields.
+    # In device_1hz data, empty columns are typically event_id or movement_score.
+    all_1hz_fields = {
+        'patient_id', 'device_id', 'timestamp', 'bed_occupied_0_1',
+        'movement_score_0_100', 'accel_x_m_s2', 'accel_y_m_s2',
+        'accel_z_m_s2', 'accel_magnitude_g', 'pressure_zone1_0_100',
+        'pressure_zone2_0_100', 'pressure_zone3_0_100', 'pressure_zone4_0_100',
+        'bed_exit_event_0_1', 'bed_return_event_0_1', 'fall_event_0_1',
+        'impact_magnitude_g', 'event_id',
+    }
+    mapped_fields = set(mapping.values())
+    unmapped_fields = all_1hz_fields - mapped_fields
+
+    for i, col in enumerate(cols):
+        if i in used:
+            continue
+        p = col_profiles[col]
+        # Column is completely empty (no non-null values)
+        if p['count'] == 0:
+            # Assign to remaining unassigned fields by best positional guess
+            if 'event_id' in unmapped_fields:
+                mapping[col] = 'event_id'
+                confidences[col] = 0.7
+                used.add(i)
+                unmapped_fields.discard('event_id')
+            elif 'movement_score_0_100' in unmapped_fields:
+                mapping[col] = 'movement_score_0_100'
+                confidences[col] = 0.7
+                used.add(i)
+                unmapped_fields.discard('movement_score_0_100')
+            elif 'impact_magnitude_g' in unmapped_fields:
+                mapping[col] = 'impact_magnitude_g'
+                confidences[col] = 0.7
+                used.add(i)
+                unmapped_fields.discard('impact_magnitude_g')
 
     return mapping, confidences
 
