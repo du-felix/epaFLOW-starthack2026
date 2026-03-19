@@ -1,6 +1,34 @@
 import { useState, useEffect } from 'react'
 import { healthCheck, getLlmStatus, listApiKeys, generateApiKey } from '../api'
 
+export const NAV_ITEMS = [
+  { id: 'import',     label: 'Import Pipeline',   group: 'Workflow',  required: true,  desc: 'File upload, normalization, mapping and export wizard' },
+  { id: 'normalize',  label: 'Normalize & Flag',  group: 'Workflow',  required: false, desc: 'Standalone normalization and row flagging view' },
+  { id: 'mapping',    label: 'Column Mapping',    group: 'Workflow',  required: false, desc: 'Review and adjust auto-detected column mappings' },
+  { id: 'db',         label: 'Database',          group: 'Workflow',  required: false, desc: 'Browse and edit records saved in the local SQLite database' },
+  { id: 'validation', label: 'Validation',        group: 'Testing',   required: false, desc: 'Run cross-validation tests against ground truth data' },
+  { id: 'pipeline',   label: 'Pipeline & Tests',  group: 'Testing',   required: false, desc: 'Automated pipeline runs, accuracy tests, round-trip checks' },
+  { id: 'analytics',  label: 'Analytics',         group: 'Insights',  required: false, desc: 'Data quality dashboard, import history, clinic breakdown' },
+  { id: 'ai',         label: 'AI Integration',    group: 'Insights',  required: false, desc: 'Local Ollama model selector and AI assistant chat' },
+  { id: 'api',        label: 'API Access',        group: 'System',    required: false, desc: 'REST API docs and key management' },
+  { id: 'errors',     label: 'Error Log',         group: 'System',    required: false, desc: 'All normalization and import errors in one place' },
+  { id: 'chatbot',    label: 'AI Chat Widget',    group: 'System',    required: false, desc: 'Floating chat bubble powered by your local AI model' },
+]
+
+export const DEFAULT_NAV_CONFIG = Object.fromEntries(NAV_ITEMS.map(i => [i.id, true]))
+
+export function loadNavConfig() {
+  try {
+    const stored = localStorage.getItem('epaccNavConfig')
+    if (stored) return { ...DEFAULT_NAV_CONFIG, ...JSON.parse(stored) }
+  } catch {}
+  return { ...DEFAULT_NAV_CONFIG }
+}
+
+function saveNavConfig(cfg) {
+  localStorage.setItem('epaccNavConfig', JSON.stringify(cfg))
+}
+
 const API_BASE = 'http://localhost:8000/api'
 
 function CopyBtn({ text, label }) {
@@ -15,7 +43,7 @@ function CopyBtn({ text, label }) {
   )
 }
 
-export default function Settings({ aiEnabled, onToggleAi, onClose }) {
+export default function Settings({ aiEnabled, onToggleAi, onClose, navConfig, onNavConfigChange }) {
   const [tab, setTab] = useState('system')
   const [backendUp, setBackendUp] = useState(null)
   const [llmStatus, setLlmStatus] = useState(null)
@@ -55,7 +83,7 @@ export default function Settings({ aiEnabled, onToggleAi, onClose }) {
         </div>
 
         <div className="st-tabs">
-          {[['system', 'System'], ['api', 'API Access'], ['help', 'Help & Guide']].map(([id, label]) => (
+          {[['system', 'System'], ['admin', 'Admin'], ['api', 'API Access'], ['help', 'Help & Guide']].map(([id, label]) => (
             <button key={id} className={`st-tab ${tab === id ? 'active' : ''}`} onClick={() => setTab(id)}>
               {label}
             </button>
@@ -117,6 +145,56 @@ export default function Settings({ aiEnabled, onToggleAi, onClose }) {
                 )}
               </div>
             </>
+          )}
+
+          {/* ── Admin tab ── */}
+          {tab === 'admin' && (
+            <div className="st-admin">
+              <p className="st-admin-intro">
+                Toggle which pages are visible in the sidebar. Hidden pages are completely removed from the UI.
+                <strong> Import Pipeline is always required</strong> and cannot be hidden.
+              </p>
+              {['Workflow', 'Testing', 'Insights', 'System'].map(group => (
+                <div key={group} className="st-section">
+                  <div className="st-section-title">{group}</div>
+                  {NAV_ITEMS.filter(i => i.group === group).map(item => {
+                    const enabled = navConfig[item.id] !== false
+                    return (
+                      <div key={item.id} className={`st-admin-row ${item.required ? 'required' : ''}`}>
+                        <div className="st-admin-info">
+                          <span className="st-admin-label">{item.label}</span>
+                          <span className="st-admin-desc">{item.desc}</span>
+                        </div>
+                        <button
+                          className={`st-toggle ${enabled ? 'on' : 'off'}`}
+                          onClick={() => {
+                            if (item.required) return
+                            const next = { ...navConfig, [item.id]: !enabled }
+                            saveNavConfig(next)
+                            onNavConfigChange(next)
+                          }}
+                          disabled={item.required}
+                          title={item.required ? 'Required — cannot be hidden' : (enabled ? 'Click to hide' : 'Click to show')}
+                        >
+                          <span className="st-toggle-knob" />
+                        </button>
+                      </div>
+                    )
+                  })}
+                </div>
+              ))}
+              <button
+                className="btn outline small"
+                style={{ marginTop: 8 }}
+                onClick={() => {
+                  const reset = { ...DEFAULT_NAV_CONFIG }
+                  saveNavConfig(reset)
+                  onNavConfigChange(reset)
+                }}
+              >
+                Reset to defaults
+              </button>
+            </div>
           )}
 
           {/* ── API Access tab ── */}
@@ -189,11 +267,11 @@ export default function Settings({ aiEnabled, onToggleAi, onClose }) {
           {/* ── Help tab ── */}
           {tab === 'help' && (
             <div className="st-help">
-              <h3>How to use epaCC Smart Data Mapping</h3>
+              <h3>How to use epaFLOW Smart Data Mapping</h3>
 
               <div className="st-help-section">
                 <h4>🚀 Quick Start</h4>
-                <p>The fastest way to get data into epaCC is the <strong>Import Pipeline</strong> — a 4-step wizard that handles everything in one flow.</p>
+                <p>The fastest way to get data into epaFLOW is the <strong>Import Pipeline</strong> — a 4-step wizard that handles everything in one flow.</p>
                 <ol>
                   <li>Go to <strong>Import Pipeline</strong> in the sidebar</li>
                   <li>Drop your CSV, XLSX, or PDF files onto the upload zone</li>
@@ -239,7 +317,7 @@ export default function Settings({ aiEnabled, onToggleAi, onClose }) {
               <div className="st-help-section">
                 <h4>🗺️ Column Mapping</h4>
                 <ul>
-                  <li>Column names are automatically matched to epaCC target fields</li>
+                  <li>Column names are automatically matched to epaFLOW target fields</li>
                   <li>Use the <strong>Column Mapping</strong> tab to review and adjust mappings</li>
                   <li>Unmapped columns are highlighted in orange</li>
                   <li>Click <strong>Apply changes</strong> to save your mapping edits</li>
