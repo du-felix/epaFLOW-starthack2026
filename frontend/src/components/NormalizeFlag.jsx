@@ -1,5 +1,5 @@
 import { useState, useCallback, useMemo, useRef } from 'react'
-import { uploadAndNormalize, editRow, bulkEdit, exportCleanUrl, reflagTable } from '../api'
+import { uploadAndNormalize, editRow, bulkEdit, exportCleanUrl, exportClinicZipUrl, reflagTable } from '../api'
 
 const TABLE_LABELS = {
   import_labs_data: 'Lab Results',
@@ -8,7 +8,10 @@ const TABLE_LABELS = {
   import_device_1hz_motion_data: 'Device Motion (1Hz)',
   import_medication_inpatient_data: 'Medications',
   import_nursing_daily_reports_data: 'Nursing Reports',
+  import_ac_data: 'epaAC Assessments',
 }
+
+const CLINIC_COLORS = ['#4f8cff', '#34d399', '#f59e42', '#ef4444', '#a78bfa', '#f472b6', '#facc15', '#38bdf8']
 
 const SEVERITY_COLORS = { error: 'red', warning: 'orange', info: 'blue' }
 
@@ -27,6 +30,7 @@ export default function NormalizeFlag() {
   const [editValue, setEditValue] = useState('')
   const [saving, setSaving] = useState(false)
   const [pendingEdits, setPendingEdits] = useState({}) // key: `${rowIdx}-${field}` → value
+  const [clinicFilter, setClinicFilter] = useState('') // '' = all, or 'Clinic 1' etc.
   const fileInput = useRef(null)
   const [dragOver, setDragOver] = useState(false)
 
@@ -66,6 +70,7 @@ export default function NormalizeFlag() {
   // Filter + sort rows
   const displayRows = useMemo(() => {
     let rows = allRows
+    if (clinicFilter) rows = rows.filter(r => r.clinic === clinicFilter)
     if (viewMode === 'flagged') rows = rows.filter(r => !r.is_clean)
     else if (viewMode === 'clean') rows = rows.filter(r => r.is_clean)
 
@@ -92,7 +97,7 @@ export default function NormalizeFlag() {
     }
 
     return rows
-  }, [allRows, viewMode, filterField, filterValue, filterSeverity, sortField, sortDir])
+  }, [allRows, viewMode, filterField, filterValue, filterSeverity, sortField, sortDir, clinicFilter])
 
   // Pagination
   const [page, setPage] = useState(0)
@@ -231,16 +236,61 @@ export default function NormalizeFlag() {
       {/* File results */}
       {session && (
         <>
+          {/* Clinic overview */}
+          {session.clinics?.length > 0 && (
+            <div className="nf-clinic-section">
+              <div className="nf-clinic-bar">
+                <button
+                  className={`nf-clinic-chip ${!clinicFilter ? 'active' : ''}`}
+                  onClick={() => setClinicFilter('')}
+                >
+                  All Clinics
+                </button>
+                {session.clinics.map((c, i) => (
+                  <button
+                    key={c.name}
+                    className={`nf-clinic-chip ${clinicFilter === c.name ? 'active' : ''}`}
+                    style={{ '--clinic-color': CLINIC_COLORS[i % CLINIC_COLORS.length] }}
+                    onClick={() => setClinicFilter(clinicFilter === c.name ? '' : c.name)}
+                  >
+                    <span className="nf-clinic-dot" style={{ background: CLINIC_COLORS[i % CLINIC_COLORS.length] }} />
+                    <span className="nf-clinic-name">{c.name}</span>
+                    <span className="nf-clinic-meta">{c.files.length} files, {c.total_rows} rows</span>
+                  </button>
+                ))}
+              </div>
+              <div className="nf-clinic-exports">
+                <span className="nf-clinic-exports-label">Export ZIP:</span>
+                {session.clinics.map((c, i) => (
+                  <a
+                    key={c.name}
+                    className="btn small primary nf-clinic-export-btn"
+                    href={exportClinicZipUrl(session.session_id, c.name)}
+                    download
+                    style={{ '--clinic-color': CLINIC_COLORS[i % CLINIC_COLORS.length] }}
+                  >
+                    <svg viewBox="0 0 20 20" fill="currentColor" width="14" height="14">
+                      <path d="M10.75 2.75a.75.75 0 00-1.5 0v8.614L6.295 8.235a.75.75 0 10-1.09 1.03l4.25 4.5a.75.75 0 001.09 0l4.25-4.5a.75.75 0 00-1.09-1.03l-2.955 3.129V2.75z" />
+                      <path d="M3.5 12.75a.75.75 0 00-1.5 0v2.5A2.75 2.75 0 004.75 18h10.5A2.75 2.75 0 0018 15.25v-2.5a.75.75 0 00-1.5 0v2.5c0 .69-.56 1.25-1.25 1.25H4.75c-.69 0-1.25-.56-1.25-1.25v-2.5z" />
+                    </svg>
+                    {c.name}
+                  </a>
+                ))}
+              </div>
+            </div>
+          )}
+
           <div className="nf-file-list">
-            {session.files?.map((f, i) => (
+            {session.files?.filter(f => !clinicFilter || f.clinic === clinicFilter).map((f, i) => (
               <div key={i} className={`nf-file-chip ${f.status}`}>
                 <span className="nf-file-name">{f.name}</span>
+                {f.clinic && <span className="nf-file-clinic">{f.clinic}</span>}
                 {f.status === 'ok' && <span className="nf-file-info">{f.rows} rows → {TABLE_LABELS[f.table] || f.table}</span>}
                 {f.status === 'duplicate' && <span className="nf-file-info">Duplicate of {f.duplicate_of}</span>}
                 {f.status === 'error' && <span className="nf-file-info">{f.detail}</span>}
               </div>
             ))}
-            <button className="btn small outline" onClick={() => { setSession(null); setActiveTable(null); setPendingEdits({}) }}>
+            <button className="btn small outline" onClick={() => { setSession(null); setActiveTable(null); setPendingEdits({}); setClinicFilter('') }}>
               Upload New
             </button>
           </div>

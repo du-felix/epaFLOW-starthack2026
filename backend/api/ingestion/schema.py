@@ -430,6 +430,7 @@ TABLES = {
             'epa0003': 'e0i003',
             'epa0007': 'e0i007',
             'epa0002': 'e0i002',
+            # ── dynamically expanded by _expand_ac_aliases() ──
         },
         'fingerprint': {
             # Format 1
@@ -442,6 +443,105 @@ TABLES = {
         },
     },
 }
+
+
+# ---------------------------------------------------------------------------
+# Dynamic epaAC alias expansion from IID-SID-ITEM.csv
+# ---------------------------------------------------------------------------
+
+def _expand_ac_aliases():
+    """Expand import_ac_data aliases with systematic EPA→E0I/E2I mappings
+    and German/English label→model field mappings from IID-SID-ITEM.csv.
+
+    Runs once at module load. If IID-SID-ITEM.csv is unavailable, the static
+    aliases above are used as-is.
+    """
+    import os
+    import re
+
+    try:
+        from django.conf import settings
+        source_dir = os.path.join(settings.BASE_DIR.parent, 'source')
+    except Exception:
+        return
+
+    iid_path = os.path.join(source_dir, 'IID-SID-ITEM.csv')
+    if not os.path.isfile(iid_path):
+        return
+
+    try:
+        from django.apps import apps
+        Model = apps.get_model('api', 'ImportAcData')
+        model_fields = set(
+            f.name for f in Model._meta.get_fields()
+            if f.name != 'id' and hasattr(f, 'column')
+        )
+    except Exception:
+        return
+
+    try:
+        import pandas as pd
+        iid = pd.read_csv(iid_path, sep=';', on_bad_lines='skip')
+    except Exception:
+        return
+
+    ac = TABLES['import_ac_data']['aliases']
+
+    # 1. EPA numeric codes: EPAnnnn → E0I/E2I
+    for num in range(0, 300):
+        epa = f'epa{num:04d}'
+        if epa in ac:
+            continue
+        if num < 100:
+            candidates = [f'e0i{num:03d}', f'e0i{num:04d}']
+        elif num < 200:
+            sub = num - 100
+            candidates = [f'e2i{sub:03d}', f'e2i{sub:04d}']
+        else:
+            candidates = [f'e2i{num}']
+        for cand in candidates:
+            if cand in model_fields:
+                ac[epa] = cand
+                break
+
+    # 2. EPA with VO suffix (assessment value): EPAnnnnVO → E2I
+    for num in range(100, 300):
+        epa_vo = f'epa{num:04d}vo'
+        if epa_vo in ac:
+            continue
+        if num < 200:
+            sub = num - 100
+            candidates = [f'e2i{sub:03d}']
+        else:
+            candidates = [f'e2i{num}']
+        for cand in candidates:
+            if cand in model_fields:
+                ac[epa_vo] = cand
+                break
+
+    # 3. German/English labels from IID-SID-ITEM.csv
+    for _, row in iid.iterrows():
+        iid_val = str(row['ItmIID']).strip()
+        m = re.match(r'^E([02])_I_(\d+)$', iid_val)
+        if not m:
+            continue
+        prefix = 'e' + m.group(1) + 'i'
+        num = m.group(2)
+        field = prefix + num
+        if field not in model_fields:
+            continue
+        for lang_col in ('ItmName255_DE', 'ItmName255_EN'):
+            name = str(row.get(lang_col, '')).strip()
+            if name and name != 'nan':
+                key = name.lower()
+                if key not in ac:
+                    ac[key] = field
+
+
+try:
+    _expand_ac_aliases()
+except Exception:
+    pass  # Non-fatal: static aliases remain
 
 
 def map_columns(source_columns, table_name):
@@ -599,7 +699,32 @@ def _detect_table_from_content(df):
         except (ValueError, TypeError):
             pass
 
-    # Decision tree
+    # Decision tree — order matters: check wide epaAC FIRST to avoid
+    # false positives from ICD/OPS patterns in very wide tables.
+
+    # epaAC: very wide tables (100+ columns) with mostly small integers 0-10
+    # Also catches encrypted headers (Format 5) where column names are base64
+    if ncols > 100:
+        small_int_cols = 0
+        for col in sample.columns:
+            vals = sample[col].dropna().astype(str).tolist()
+            try:
+                nums = [float(v) for v in vals if v.strip()]
+                if nums and all(0 <= n <= 10 and n == int(n) for n in nums):
+                    small_int_cols += 1
+            except (ValueError, TypeError):
+                pass
+        if small_int_cols > ncols * 0.3:
+            return 'import_ac_data'
+
+        # Also detect encrypted headers: most column names are base64-like
+        encrypted_cols = sum(
+            1 for c in [str(c) for c in sample.columns]
+            if re.match(r'^[A-Za-z0-9+/=]{4,}$', c) and not c.isalpha()
+        )
+        if encrypted_cols > ncols * 0.5:
+            return 'import_ac_data'
+
     if has_nursing_text or (has_shift and ncols <= 8):
         return 'import_nursing_daily_reports_data'
     if has_icd or has_ops:
@@ -613,20 +738,6 @@ def _detect_table_from_content(df):
     if ncols <= 10 and datetime_cols >= 1 and not has_atc:
         # Small column count with timestamps - likely device motion
         return 'import_device_motion_data'
-
-    # epaAC: very wide tables (100+ columns) with mostly small integers 0-4
-    if ncols > 100:
-        small_int_cols = 0
-        for col in sample.columns:
-            vals = sample[col].dropna().astype(str).tolist()
-            try:
-                nums = [float(v) for v in vals if v.strip()]
-                if nums and all(0 <= n <= 10 and n == int(n) for n in nums):
-                    small_int_cols += 1
-            except (ValueError, TypeError):
-                pass
-        if small_int_cols > ncols * 0.3:
-            return 'import_ac_data'
 
     return None
 
@@ -729,6 +840,8 @@ def infer_columns(df, table_name=None):
         mapping, confidences = _infer_device_columns(sample, col_profiles)
     elif table_name == 'import_device_1hz_motion_data':
         mapping, confidences = _infer_device_1hz_columns(sample, col_profiles)
+    elif table_name == 'import_ac_data':
+        mapping, confidences = _infer_ac_columns(sample, col_profiles)
 
     return mapping, confidences
 
@@ -1962,6 +2075,186 @@ def _infer_device_1hz_columns(sample, col_profiles):
                 confidences[col] = 0.7
                 used.add(i)
                 unmapped_fields.discard('impact_magnitude_g')
+
+    return mapping, confidences
+
+
+def _infer_ac_columns(sample, col_profiles):
+    """Infer column mapping for epaAC care assessment data.
+
+    Handles encrypted (Format 5) and no-header cases where alias matching
+    is impossible. Uses content-based heuristics:
+    - case_id: large unique integers (>50, unique per row)
+    - datetime fields: parseable date/datetime strings
+    - text fields: long strings (>20 chars average)
+    - assessment items: small integers 0-10 (positional mapping)
+    """
+    import re
+    from .normalizer import normalize_date
+
+    mapping = {}
+    confidences = {}
+    cols = list(sample.columns)
+    used = set()
+
+    # Get all model fields in canonical order
+    try:
+        from django.apps import apps
+        Model = apps.get_model('api', 'ImportAcData')
+        model_fields_info = []
+        for f in Model._meta.get_fields():
+            if f.name == 'id' or not hasattr(f, 'column'):
+                continue
+            ftype = f.get_internal_type()
+            model_fields_info.append((f.name, ftype))
+    except Exception:
+        return mapping, confidences
+
+    # Classify model fields by type
+    model_smallint_fields = []  # e0i/e2i assessment items (SmallInteger)
+    model_bigint_fields = []    # e2i222, e2i226
+    model_datetime_fields = []  # e2i223, e2i225, e2i228
+    model_char_fields = []      # e2i089-e2i101, e2i230-232, etc.
+    model_decimal_fields = []   # e0i005
+
+    for fname, ftype in model_fields_info:
+        if fname == 'case_id':
+            continue
+        if ftype == 'SmallIntegerField':
+            model_smallint_fields.append(fname)
+        elif ftype == 'BigIntegerField':
+            model_bigint_fields.append(fname)
+        elif ftype == 'DateTimeField':
+            model_datetime_fields.append(fname)
+        elif ftype in ('CharField', 'TextField'):
+            model_char_fields.append(fname)
+        elif ftype == 'DecimalField':
+            model_decimal_fields.append(fname)
+
+    # --- Pass 1: Identify case_id ---
+    # case_id: column with unique larger integers (>50), not small assessment scores
+    for i, col in enumerate(cols):
+        p = col_profiles[col]
+        if p['is_case_id'] and 'case_id' not in mapping.values():
+            mapping[col] = 'case_id'
+            confidences[col] = 0.9
+            used.add(i)
+            break
+
+    # Fallback case_id detection: unique integers in 50-99999 range
+    if 'case_id' not in mapping.values():
+        for i, col in enumerate(cols):
+            if i in used:
+                continue
+            p = col_profiles[col]
+            if not p['is_integer'] or not p['num_range']:
+                continue
+            lo, hi = p['num_range']
+            if lo >= 50 and hi < 100000:
+                vals = sample[col].dropna().astype(str).tolist()
+                unique_ratio = len(set(vals)) / max(len(vals), 1)
+                if unique_ratio > 0.8:
+                    mapping[col] = 'case_id'
+                    confidences[col] = 0.75
+                    used.add(i)
+                    break
+
+    # --- Pass 2: Identify datetime columns ---
+    datetime_candidates = []
+    for i, col in enumerate(cols):
+        if i in used:
+            continue
+        p = col_profiles[col]
+        if p['is_date']:
+            datetime_candidates.append((i, col))
+
+    # Assign datetime fields in order
+    dt_idx = 0
+    for i, col in datetime_candidates:
+        if dt_idx >= len(model_datetime_fields):
+            break
+        mapping[col] = model_datetime_fields[dt_idx]
+        confidences[col] = 0.7
+        used.add(i)
+        dt_idx += 1
+
+    # --- Pass 3: Identify text/string columns ---
+    text_candidates = []
+    for i, col in enumerate(cols):
+        if i in used:
+            continue
+        p = col_profiles[col]
+        # Text columns have longer average length and aren't numeric
+        if not p['is_numeric'] and not p['is_date'] and p['mean_len'] > 15:
+            text_candidates.append((i, col))
+
+    # Assign char fields in order
+    char_idx = 0
+    for i, col in text_candidates:
+        if char_idx >= len(model_char_fields):
+            break
+        mapping[col] = model_char_fields[char_idx]
+        confidences[col] = 0.5
+        used.add(i)
+        char_idx += 1
+
+    # --- Pass 4: Identify decimal columns ---
+    for i, col in enumerate(cols):
+        if i in used:
+            continue
+        p = col_profiles[col]
+        if p['is_numeric'] and not p['is_integer'] and p['num_range']:
+            lo, hi = p['num_range']
+            # e0i005 is DecimalField(6,3) — small range decimal
+            if 0 <= lo and hi < 1000 and model_decimal_fields:
+                mapping[col] = model_decimal_fields[0]
+                confidences[col] = 0.5
+                used.add(i)
+                model_decimal_fields = model_decimal_fields[1:]
+
+    # --- Pass 5: Identify big integer columns ---
+    for i, col in enumerate(cols):
+        if i in used:
+            continue
+        p = col_profiles[col]
+        if p['is_integer'] and p['num_range']:
+            lo, hi = p['num_range']
+            # BigIntegerField: values > 32767 (SmallInt max)
+            if hi > 32767 and model_bigint_fields:
+                mapping[col] = model_bigint_fields[0]
+                confidences[col] = 0.5
+                used.add(i)
+                model_bigint_fields = model_bigint_fields[1:]
+
+    # --- Pass 6: Small integer columns (bulk assessment items) ---
+    # These are the e0i/e2i fields with values 0-10.
+    # Use positional mapping: assign remaining small-int columns to
+    # model fields in order. This is the best we can do without headers.
+    smallint_candidates = []
+    for i, col in enumerate(cols):
+        if i in used:
+            continue
+        p = col_profiles[col]
+        if p['is_integer'] and p['num_range']:
+            lo, hi = p['num_range']
+            if 0 <= lo and hi <= 10:
+                smallint_candidates.append((i, col))
+        elif p['is_binary']:
+            # Binary 0/1 columns are also assessment items
+            smallint_candidates.append((i, col))
+        elif p['count'] == 0:
+            # Empty columns — likely optional assessment items
+            smallint_candidates.append((i, col))
+
+    # Assign positionally to remaining model smallint fields
+    si_idx = 0
+    for i, col in smallint_candidates:
+        if si_idx >= len(model_smallint_fields):
+            break
+        mapping[col] = model_smallint_fields[si_idx]
+        confidences[col] = 0.4  # Low confidence — positional only
+        used.add(i)
+        si_idx += 1
 
     return mapping, confidences
 

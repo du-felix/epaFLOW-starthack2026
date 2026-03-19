@@ -1,10 +1,19 @@
 """Upload → normalize → flag → edit → re-flag → export service.
 
 In-memory session storage for the full data-cleaning workflow.
+
+Mapping chain (ported from clinic_pipeline):
+  1. Alias-based mapping (exact header match against TABLES aliases)
+  2. LLM semantic matching for unmapped columns (if Ollama available)
+  3. Content-based column inference (infer_columns — reference ranges, value
+     patterns, positional heuristics)
+  4. No-header detection: re-reads files with header=None when first row is data
 """
 import csv
 import hashlib
 import io
+import logging
+import os
 import re
 import uuid
 from collections import Counter
@@ -21,7 +30,11 @@ from .normalizer import (
     strip_special,
 )
 from .reader import read_file
-from .schema import TABLES, detect_table, map_columns
+from .schema import (
+    TABLES, detect_table, map_columns, infer_columns, has_real_headers,
+)
+
+logger = logging.getLogger(__name__)
 
 # Module-level session store (single-user hackathon)
 _sessions = {}
@@ -45,6 +58,65 @@ DATE_FIELDS = frozenset({
     'admission_datetime', 'discharge_datetime', 'order_start_datetime',
     'order_stop_datetime', 'administration_datetime', 'report_date',
 })
+
+
+# ---------------------------------------------------------------------------
+# Clinic detection from filename
+# ---------------------------------------------------------------------------
+
+def _detect_clinic(filename):
+    """Extract clinic identifier from filename.
+
+    Recognizes patterns like:
+      clinic_1_labs.csv → 'Clinic 1'
+      clinic_2_device_1hz.csv → 'Clinic 2'
+      Clinic3_medication.xlsx → 'Clinic 3'
+
+    Returns clinic name string or None if not detected.
+    """
+    m = re.search(r'(?i)clinic[_\s-]?(\d+)', filename)
+    if m:
+        return f'Clinic {m.group(1)}'
+    return None
+
+
+# Filename patterns → table name (same as clinic_pipeline KNOWN_TYPES)
+_FILENAME_TABLE_HINTS = {
+    'icd_ops': 'import_icd10_data',
+    'icd': 'import_icd10_data',
+    'labs': 'import_labs_data',
+    'lab': 'import_labs_data',
+    'medication': 'import_medication_inpatient_data',
+    'med': 'import_medication_inpatient_data',
+    'nursing': 'import_nursing_daily_reports_data',
+    'nurse': 'import_nursing_daily_reports_data',
+    'device_1hz': 'import_device_1hz_motion_data',
+    'device1hz': 'import_device_1hz_motion_data',
+    'raw_1hz': 'import_device_1hz_motion_data',
+    'device': 'import_device_motion_data',
+    'motion': 'import_device_motion_data',
+    'epaac': 'import_ac_data',
+    'epac': 'import_ac_data',
+    'ac_data': 'import_ac_data',
+    'ac-data': 'import_ac_data',
+}
+
+
+def _detect_table_from_filename(filename):
+    """Detect target table from filename patterns.
+
+    Uses keyword matching against known data type patterns.
+    Order matters: 'device_1hz' must be checked before 'device'.
+    Returns table_name or None.
+    """
+    base = os.path.splitext(filename)[0].lower()
+
+    # Check longest patterns first (device_1hz before device)
+    for pattern in sorted(_FILENAME_TABLE_HINTS.keys(),
+                          key=len, reverse=True):
+        if pattern in base:
+            return _FILENAME_TABLE_HINTS[pattern]
+    return None
 
 
 # ---------------------------------------------------------------------------
@@ -312,6 +384,12 @@ def _compute_stats(rows):
 def upload_and_normalize(uploaded_files):
     """Process uploaded files: read, detect dupes, normalize, flag.
 
+    Mapping chain per file:
+      1. Alias-based mapping (exact header match)
+      2. LLM semantic matching for unmapped columns (if available)
+      3. Content-based column inference (infer_columns)
+      4. No-header re-read if first row is data
+
     Args:
         uploaded_files: list of Django UploadedFile objects
 
@@ -322,13 +400,13 @@ def upload_and_normalize(uploaded_files):
     session = {'files': [], 'tables': {}}
 
     fingerprints = {}
-    duplicate_files = []
 
     for uf in uploaded_files:
         filename = uf.name
+        clinic = _detect_clinic(filename)
 
-        # Read into DataFrame
-        df = _read_uploaded_file(uf)
+        # Read into DataFrame (with no-header detection)
+        df, had_no_headers = _read_uploaded_file(uf)
         if df.empty:
             session['files'].append({
                 'name': filename,
@@ -340,7 +418,6 @@ def upload_and_normalize(uploaded_files):
         # Duplicate detection
         fp = _file_fingerprint(df)
         if fp in fingerprints:
-            duplicate_files.append(filename)
             session['files'].append({
                 'name': filename,
                 'status': 'duplicate',
@@ -349,8 +426,10 @@ def upload_and_normalize(uploaded_files):
             continue
         fingerprints[fp] = filename
 
-        # Detect target table
-        table_name = detect_table(list(df.columns), df)
+        # Detect target table — filename hint first, then header/content
+        table_name = _detect_table_from_filename(filename)
+        if not table_name:
+            table_name = detect_table(list(df.columns), df)
         if not table_name:
             session['files'].append({
                 'name': filename,
@@ -360,7 +439,12 @@ def upload_and_normalize(uploaded_files):
             continue
 
         config = TABLES[table_name]
-        mapping = map_columns(list(df.columns), table_name)
+
+        # Full mapping chain: alias → LLM → infer
+        mapping, confidences, method = _get_column_mapping(
+            df, table_name, had_no_headers,
+        )
+
         if not mapping:
             session['files'].append({
                 'name': filename,
@@ -369,12 +453,39 @@ def upload_and_normalize(uploaded_files):
             })
             continue
 
+        # Compute average confidence
+        avg_conf = 0.0
+        if confidences:
+            avg_conf = round(
+                sum(confidences.values()) / len(confidences), 3
+            )
+
+        alerts = []
+        if had_no_headers:
+            alerts.append('No real headers detected; inferred from content')
+        if avg_conf < 0.7 and confidences:
+            alerts.append(
+                f'Low avg confidence {avg_conf:.2f} for {len(mapping)} '
+                f'mapped columns'
+            )
+
+        # Find unmapped columns
+        all_cols = set(str(c) for c in df.columns)
+        mapped_cols = set(str(c) for c in mapping.keys())
+        unmapped = sorted(all_cols - mapped_cols)
+
         session['files'].append({
             'name': filename,
             'status': 'ok',
             'table': table_name,
+            'clinic': clinic,
             'rows': len(df),
             'columns_mapped': len(mapping),
+            'columns_total': len(df.columns),
+            'unmapped_columns': unmapped,
+            'mapping_method': method,
+            'mapping_confidence': avg_conf,
+            'alerts': alerts,
         })
 
         # Initialize table entry if needed
@@ -383,11 +494,14 @@ def upload_and_normalize(uploaded_files):
                 'rows': [],
                 'config': config,
                 'mapping': mapping,
+                'confidences': {str(k): v for k, v in confidences.items()},
+                'method': method,
             }
 
         # Normalize and flag each row
         for idx, (_, raw_row) in enumerate(df.iterrows()):
-            original = raw_row.to_dict()
+            original = {col: str(val) if pd.notna(val) else ''
+                        for col, val in raw_row.items()}
             normalized, _is_valid, _issues = normalize_row(
                 original, mapping, config
             )
@@ -400,6 +514,7 @@ def upload_and_normalize(uploaded_files):
                 'is_clean': False,
                 'edited': False,
                 'source_file': filename,
+                'clinic': clinic,
             }
             _update_is_clean(row_entry)
             session['tables'][table_name]['rows'].append(row_entry)
@@ -417,10 +532,98 @@ def upload_and_normalize(uploaded_files):
     return _build_session_response(session_id)
 
 
+def _get_column_mapping(df, table_name, had_no_headers):
+    """Get column mapping using the full chain: alias → LLM → infer.
+
+    Returns (mapping, confidences, method) where method is one of:
+      'alias', 'llm+alias', 'infer', 'none'
+    """
+    # Step 1: Try alias-based mapping (only if we have real named headers)
+    if not had_no_headers:
+        alias_mapping = map_columns(list(df.columns), table_name)
+        config = TABLES.get(table_name, {})
+        all_fields = set(config.get('aliases', {}).values())
+        matched_fields = set(alias_mapping.values())
+        coverage = len(matched_fields) / max(len(all_fields), 1)
+
+        source_coverage = len(alias_mapping) / max(len(df.columns), 1)
+
+        if coverage >= 0.5 and source_coverage >= 0.5:
+            confidences = {col: 1.0 for col in alias_mapping}
+            return alias_mapping, confidences, 'alias'
+
+        # Step 2: Alias coverage is low — try LLM semantic matching
+        try:
+            from . import llm_service
+            if llm_service.is_available():
+                unmapped_cols = [c for c in df.columns
+                                 if c not in alias_mapping]
+                remaining_fields = [f for f in all_fields
+                                    if f not in matched_fields]
+                if unmapped_cols and remaining_fields:
+                    llm_matches = llm_service.semantic_column_match(
+                        [str(c) for c in unmapped_cols],
+                        list(remaining_fields),
+                        table_context=table_name,
+                    )
+                    for src_str, (target, conf) in llm_matches.items():
+                        for col in unmapped_cols:
+                            if (str(col) == src_str
+                                    and target not in alias_mapping.values()):
+                                alias_mapping[col] = target
+                                break
+
+                    matched_fields = set(alias_mapping.values())
+                    new_coverage = len(matched_fields) / max(len(all_fields), 1)
+                    if new_coverage >= 0.3:
+                        confidences = {}
+                        for col in alias_mapping:
+                            src_str = str(col)
+                            if src_str in llm_matches:
+                                confidences[col] = llm_matches[src_str][1]
+                            else:
+                                confidences[col] = 1.0
+                        return alias_mapping, confidences, 'llm+alias'
+        except (ImportError, Exception):
+            pass
+
+        # If alias got some matches (even <50%), still use it before falling
+        # through to infer — combine alias + infer
+        if alias_mapping:
+            # Try infer for the unmapped columns
+            inferred, inf_conf = infer_columns(df, table_name=table_name)
+            if inferred:
+                # Merge: alias takes precedence
+                combined = dict(alias_mapping)
+                combined_conf = {col: 1.0 for col in alias_mapping}
+                for col, target in inferred.items():
+                    if col not in combined and target not in combined.values():
+                        combined[col] = target
+                        combined_conf[col] = inf_conf.get(col, 0.7)
+                if len(combined) > len(alias_mapping):
+                    return combined, combined_conf, 'alias+infer'
+            # Return alias-only if it matched anything
+            confidences = {col: 1.0 for col in alias_mapping}
+            return alias_mapping, confidences, 'alias'
+
+    # Step 3: Content-based inference (no headers or alias failed completely)
+    inferred, confidences = infer_columns(df, table_name=table_name)
+    if inferred:
+        return inferred, confidences, 'infer'
+
+    return {}, {}, 'none'
+
+
 def _read_uploaded_file(uploaded_file):
-    """Read a Django UploadedFile into a DataFrame."""
+    """Read a Django UploadedFile into a DataFrame.
+
+    Returns (df, had_no_headers) where had_no_headers indicates the first row
+    was data and the file was re-read with header=None.
+    """
     filename = uploaded_file.name.lower()
     content = uploaded_file.read()
+
+    df = pd.DataFrame()
 
     if filename.endswith('.xlsx') or filename.endswith('.xls'):
         try:
@@ -429,7 +632,7 @@ def _read_uploaded_file(uploaded_file):
             )
             # Handle CSV-in-Excel: data crammed into one column as
             # comma-separated text
-            if ',' in str(df.columns[0]):
+            if len(df.columns) > 0 and ',' in str(df.columns[0]):
                 raw = pd.read_excel(
                     io.BytesIO(content), dtype=str, engine='openpyxl',
                     header=None,
@@ -450,31 +653,74 @@ def _read_uploaded_file(uploaded_file):
                         )
                     except Exception:
                         pass
-            return df
         except Exception:
-            return pd.DataFrame()
+            return pd.DataFrame(), False
     elif filename.endswith('.pdf'):
-        # Write to temp file for pdfplumber
         import tempfile
         with tempfile.NamedTemporaryFile(suffix='.pdf', delete=False) as tmp:
             tmp.write(content)
             tmp.flush()
-            return read_file(tmp.name)
+            df = read_file(tmp.name)
     else:
-        # CSV
+        # CSV — use first-line column-count heuristic for separator
         text = content.decode('utf-8', errors='replace')
+        sep = _sniff_sep_from_text(text)
         try:
-            import csv as csv_mod
-            dialect = csv_mod.Sniffer().sniff(text[:4096], delimiters=',;\t|')
-            sep = dialect.delimiter
-        except csv_mod.Error:
-            sep = ','
-        try:
-            return pd.read_csv(
+            df = pd.read_csv(
                 io.StringIO(text), sep=sep, dtype=str, on_bad_lines='skip'
             )
         except Exception:
-            return pd.DataFrame()
+            try:
+                text = content.decode('latin-1', errors='replace')
+                df = pd.read_csv(
+                    io.StringIO(text), sep=sep, dtype=str,
+                    on_bad_lines='skip',
+                )
+            except Exception:
+                return pd.DataFrame(), False
+
+    if len(df.columns) == 0:
+        return df, False
+
+    # Check if headers are real or if first row is data.
+    # Also check when df has 0 rows — the single data line was consumed as
+    # column names (common for 1-line CSVs without headers).
+    if not has_real_headers(df) or (df.empty and len(df.columns) > 0):
+        # Re-read without headers
+        if filename.endswith('.xlsx') or filename.endswith('.xls'):
+            try:
+                df = pd.read_excel(
+                    io.BytesIO(content), dtype=str, header=None,
+                    engine='openpyxl',
+                )
+            except Exception:
+                return pd.DataFrame(), False
+        elif not filename.endswith('.pdf'):
+            text = content.decode('utf-8', errors='replace')
+            sep = _sniff_sep_from_text(text)
+            try:
+                df = pd.read_csv(
+                    io.StringIO(text), sep=sep, dtype=str, header=None,
+                    on_bad_lines='skip',
+                )
+            except Exception:
+                return pd.DataFrame(), False
+        return df, True
+
+    return df, False
+
+
+def _sniff_sep_from_text(text):
+    """Auto-detect CSV separator from text using first-line column count."""
+    first_line = text.split('\n')[0] if text else ''
+    best_sep = ','
+    best_count = 1
+    for sep in [',', ';', '\t', '|']:
+        count = first_line.count(sep) + 1
+        if count > best_count:
+            best_count = count
+            best_sep = sep
+    return best_sep
 
 
 # ---------------------------------------------------------------------------
@@ -658,6 +904,57 @@ def export_clean_csv(session_id, table_name):
     return output.getvalue(), columns
 
 
+def export_clinic_zip(session_id, clinic_name):
+    """Export all clean data for a clinic as a ZIP of CSV files.
+
+    Each table that has rows from the given clinic gets its own CSV file,
+    using the DB schema column names.
+
+    Returns (zip_bytes, filename) or (None, error_message).
+    """
+    import zipfile
+
+    session = _sessions.get(session_id)
+    if not session:
+        return None, 'Session not found'
+
+    buf = io.BytesIO()
+    file_count = 0
+    safe_name = clinic_name.lower().replace(' ', '_')
+
+    with zipfile.ZipFile(buf, 'w', zipfile.ZIP_DEFLATED) as zf:
+        for table_name, table_data in session['tables'].items():
+            mapping = table_data['mapping']
+            columns = sorted(set(mapping.values()))
+
+            # Filter to clean rows belonging to this clinic
+            clinic_rows = [
+                r for r in table_data['rows']
+                if r.get('clinic') == clinic_name and r['is_clean']
+            ]
+            if not clinic_rows:
+                continue
+
+            csv_buf = io.StringIO()
+            writer = csv.DictWriter(
+                csv_buf, fieldnames=columns, extrasaction='ignore',
+            )
+            writer.writeheader()
+            for row in clinic_rows:
+                writer.writerow(
+                    {k: (v if v is not None else '')
+                     for k, v in row['normalized'].items()}
+                )
+
+            zf.writestr(f'{safe_name}_{table_name}.csv', csv_buf.getvalue())
+            file_count += 1
+
+    if file_count == 0:
+        return None, f'No clean data found for {clinic_name}'
+
+    return buf.getvalue(), f'{safe_name}_export.zip'
+
+
 # ---------------------------------------------------------------------------
 # Session retrieval
 # ---------------------------------------------------------------------------
@@ -679,13 +976,33 @@ def _build_session_response(session_id):
         tables_response[table_name] = {
             'rows': [_serialize_row(r) for r in rows],
             'stats': _compute_stats(rows),
-            'mapping': table_data['mapping'],
+            'mapping': {str(k): v for k, v in table_data['mapping'].items()},
+            'confidences': table_data.get('confidences', {}),
+            'method': table_data.get('method', 'unknown'),
         }
+
+    # Build clinic summary from files
+    clinics = {}
+    for f in session['files']:
+        c = f.get('clinic')
+        if c and f.get('status') == 'ok':
+            if c not in clinics:
+                clinics[c] = {'files': [], 'tables': set(), 'total_rows': 0}
+            clinics[c]['files'].append(f['name'])
+            clinics[c]['tables'].add(f['table'])
+            clinics[c]['total_rows'] += f.get('rows', 0)
+    # Serialize sets to lists
+    clinics_list = [
+        {'name': name, 'files': info['files'],
+         'tables': sorted(info['tables']), 'total_rows': info['total_rows']}
+        for name, info in sorted(clinics.items())
+    ]
 
     return {
         'session_id': session_id,
         'files': session['files'],
         'tables': tables_response,
+        'clinics': clinics_list,
     }
 
 
@@ -699,6 +1016,7 @@ def _serialize_row(row):
         'is_clean': row['is_clean'],
         'edited': row['edited'],
         'source_file': row.get('source_file', ''),
+        'clinic': row.get('clinic'),
     }
 
 

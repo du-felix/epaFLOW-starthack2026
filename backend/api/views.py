@@ -309,6 +309,24 @@ def export_clean(request, session_id, table_name):
     return response
 
 
+@api_view(['GET'])
+def export_clinic_zip_view(request, session_id, clinic_name):
+    """Download all clean data for a clinic as a ZIP of CSV files."""
+    from .ingestion.normalize_service import export_clinic_zip
+
+    # URL-decode clinic_name (e.g. "Clinic%201" → "Clinic 1")
+    from urllib.parse import unquote
+    clinic_name = unquote(clinic_name)
+
+    zip_bytes, info = export_clinic_zip(session_id, clinic_name)
+    if zip_bytes is None:
+        return Response({'error': info}, status=404)
+
+    response = HttpResponse(zip_bytes, content_type='application/zip')
+    response['Content-Disposition'] = f'attachment; filename="{info}"'
+    return response
+
+
 @api_view(['POST'])
 def reflag_view(request):
     """Re-run flagging on a session table."""

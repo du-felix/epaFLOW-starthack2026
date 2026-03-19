@@ -19,6 +19,7 @@ urlpatterns = [
     path('edit-row/', views.edit_row_view),
     path('bulk-edit/', views.bulk_edit_view),
     path('export-clean/<str:session_id>/<str:table_name>/', views.export_clean),
+    path('export-clinic/<str:session_id>/<str:clinic_name>/', views.export_clinic_zip_view),
     path('reflag/', views.reflag_view),
     path('session/<str:session_id>/', views.session_view),
     path('update-mapping/', views.update_mapping_view),

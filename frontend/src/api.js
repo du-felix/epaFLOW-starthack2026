@@ -117,3 +117,7 @@ export function exportMappedUrl(sessionId, tableName, cleanOnly = false) {
 export async function getAvailableFields(tableName) {
   return request(`/fields/${tableName}/`)
 }
+
+export function exportClinicZipUrl(sessionId, clinicName) {
+  return `${API_URL}/export-clinic/${sessionId}/${encodeURIComponent(clinicName)}/`
+}
