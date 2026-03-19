@@ -17,6 +17,33 @@ const TABLE_LABELS = {
   import_ac_data: 'epaAC Assessments',
 }
 
+function FlagCell({ flags }) {
+  const [open, setOpen] = useState(false)
+  const MAX = 2
+  if (!flags.length) return null
+  const visible = open ? flags : flags.slice(0, MAX)
+  const hiddenCount = flags.length - MAX
+  return (
+    <div className="nf-flag-cell">
+      {visible.map((fl, fi) => (
+        <span key={fi} className={`nf-flag-chip ${fl.severity}`} title={fl.detail}>
+          {fl.type.replace(/_/g, ' ')}
+        </span>
+      ))}
+      {!open && hiddenCount > 0 && (
+        <button className="nf-flag-more" onClick={e => { e.stopPropagation(); setOpen(true) }}>
+          •••
+        </button>
+      )}
+      {open && flags.length > MAX && (
+        <button className="nf-flag-more" onClick={e => { e.stopPropagation(); setOpen(false) }}>
+          less
+        </button>
+      )}
+    </div>
+  )
+}
+
 // Memoized row to prevent full-table re-renders when only one cell is edited
 const DataRow = memo(function DataRow({ row, fields, editingCell, editValue, pendingEdits, onDoubleClick, onEditChange, onEditBlur, onEditKeyDown }) {
   const hasError = row.flags.some(f => f.severity === 'error')
@@ -60,11 +87,7 @@ const DataRow = memo(function DataRow({ row, fields, editingCell, editValue, pen
         )
       })}
       <td className="nf-td-flags">
-        {row.flags.map((fl, fi) => (
-          <span key={fi} className={`nf-flag-chip ${fl.severity}`} title={fl.detail}>
-            {fl.type.replace(/_/g, ' ')}
-          </span>
-        ))}
+        <FlagCell flags={row.flags} />
       </td>
     </tr>
   )
@@ -363,12 +386,9 @@ export default function ImportPipeline() {
                       {clinics.map(c => (
                         <span key={c} className="ip-history-tag clinic">{c}</span>
                       ))}
-                      {tables.slice(0, 3).map(t => (
+                      {tables.map(t => (
                         <span key={t} className="ip-history-tag table">{TABLE_LABELS[t] || t}</span>
                       ))}
-                      {tables.length > 3 && (
-                        <span className="ip-history-tag table">+{tables.length - 3} more</span>
-                      )}
                     </div>
                   </div>
                 )
@@ -384,11 +404,37 @@ export default function ImportPipeline() {
         <div className="ip-step-content">
           <div className="nf-file-list">
             {session.files?.map((f, i) => (
-              <div key={i} className={`nf-file-chip ${f.status}`}>
-                <span className="nf-file-name">{f.name}</span>
-                {f.clinic && <span className="nf-file-clinic">{f.clinic}</span>}
-                {f.status === 'ok' && <span className="nf-file-info">{f.rows} rows → {TABLE_LABELS[f.table] || f.table}</span>}
-                {f.status === 'error' && <span className="nf-file-info">{f.detail}</span>}
+              <div key={i} className={`nf-file-chip nf-file-card ${f.status}`}>
+                <div className="nf-file-card-header">
+                  <span className="nf-file-name">{f.name}</span>
+                  {f.clinic && <span className="nf-file-clinic">{f.clinic}</span>}
+                  {f.status === 'ok' && (
+                    <>
+                      <span className="nf-file-info">{f.rows} rows → {TABLE_LABELS[f.table] || f.table}</span>
+                      {f.columns_mapped !== undefined && (
+                        <span className="nf-file-info">{f.columns_mapped}/{f.columns_total} cols mapped</span>
+                      )}
+                      {f.mapping_confidence > 0 && (
+                        <span className="nf-file-info">{(f.mapping_confidence * 100).toFixed(0)}% confidence</span>
+                      )}
+                      {f.mapping_method && (
+                        <span className="nf-file-method">{f.mapping_method}</span>
+                      )}
+                    </>
+                  )}
+                  {f.status === 'error' && (
+                    <span className="nf-file-info" style={{ color: 'var(--red)' }}>{f.detail}</span>
+                  )}
+                </div>
+                {f.alerts?.map((alert, ai) => (
+                  <div key={ai} className="nf-file-alert">⚠ {alert}</div>
+                ))}
+                {f.unmapped_columns?.length > 0 && (
+                  <div className="nf-file-unmapped">
+                    <span className="nf-file-unmapped-label">{f.unmapped_columns.length} unmapped:</span>
+                    {f.unmapped_columns.map((c, ci) => <code key={ci}>{c}</code>)}
+                  </div>
+                )}
               </div>
             ))}
           </div>

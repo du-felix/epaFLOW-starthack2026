@@ -15,6 +15,33 @@ const CLINIC_COLORS = ['#4f8cff', '#34d399', '#f59e42', '#ef4444', '#a78bfa', '#
 
 const SEVERITY_COLORS = { error: 'red', warning: 'orange', info: 'blue' }
 
+function FlagCell({ flags }) {
+  const [open, setOpen] = useState(false)
+  const MAX = 2
+  if (!flags.length) return null
+  const visible = open ? flags : flags.slice(0, MAX)
+  const hiddenCount = flags.length - MAX
+  return (
+    <div className="nf-flag-cell">
+      {visible.map((fl, fi) => (
+        <span key={fi} className={`nf-flag-chip ${fl.severity}`} title={fl.detail}>
+          {fl.type.replace(/_/g, ' ')}
+        </span>
+      ))}
+      {!open && hiddenCount > 0 && (
+        <button className="nf-flag-more" onClick={e => { e.stopPropagation(); setOpen(true) }}>
+          •••
+        </button>
+      )}
+      {open && flags.length > MAX && (
+        <button className="nf-flag-more" onClick={e => { e.stopPropagation(); setOpen(false) }}>
+          less
+        </button>
+      )}
+    </div>
+  )
+}
+
 export default function NormalizeFlag() {
   const [uploading, setUploading] = useState(false)
   const [session, setSession] = useState(null)
@@ -485,11 +512,7 @@ export default function NormalizeFlag() {
                             )
                           })}
                           <td className="nf-td-flags">
-                            {row.flags.map((fl, fi) => (
-                              <span key={fi} className={`nf-flag-chip ${fl.severity}`} title={fl.detail}>
-                                {fl.type.replace(/_/g, ' ')}
-                              </span>
-                            ))}
+                            <FlagCell flags={row.flags} />
                           </td>
                         </tr>
                       )
