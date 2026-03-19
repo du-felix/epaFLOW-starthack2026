@@ -1,5 +1,5 @@
 import { useState, useEffect, useMemo } from 'react'
-import { getImportLogs, getDbStats, getClinics } from '../api'
+import { getImportLogs, getDbStats, getClinics, getLlmStatus, getErrorLog } from '../api'
 
 const RUN_TYPE_COLORS = {
   'Error Pipeline': '#2563eb',
@@ -29,6 +29,8 @@ export default function Analytics() {
   const [clinics, setClinics] = useState([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
+  const [llmStatus, setLlmStatus] = useState(null)
+  const [errorCount, setErrorCount] = useState(null)
   const [expanded, setExpanded] = useState(null)
   const [filterRunType, setFilterRunType] = useState('')
   const [filterClinic, setFilterClinic] = useState('')
@@ -40,10 +42,16 @@ export default function Analytics() {
     setLoading(true)
     setError('')
     try {
-      const [logsRes, statsRes, clinicsRes] = await Promise.all([getImportLogs(), getDbStats(), getClinics()])
+      const [logsRes, statsRes, clinicsRes, llmRes, errRes] = await Promise.all([
+        getImportLogs(), getDbStats(), getClinics(),
+        getLlmStatus().catch(() => null),
+        getErrorLog().catch(() => null),
+      ])
       setData(logsRes)
       setDbStats(statsRes)
       setClinics(clinicsRes.clinics || [])
+      setLlmStatus(llmRes)
+      setErrorCount(errRes?.entries?.length ?? errRes?.count ?? (Array.isArray(errRes) ? errRes.length : null))
     } catch (e) {
       setError(e.message)
     }
@@ -104,6 +112,60 @@ export default function Analytics() {
 
   const cleanRate = totalProcessed > 0 ? ((totalClean / totalProcessed) * 100).toFixed(1) : null
 
+  // Activity: rows inserted per day, last 14 days
+  const activityTimeline = useMemo(() => {
+    const byDate = {}
+    logs.forEach(l => {
+      const d = l.started_at.slice(0, 10)
+      if (!byDate[d]) byDate[d] = { rows: 0, runs: 0 }
+      byDate[d].rows += l.rows_inserted || 0
+      byDate[d].runs += 1
+    })
+    const days = []
+    for (let i = 13; i >= 0; i--) {
+      const d = new Date()
+      d.setDate(d.getDate() - i)
+      const key = d.toISOString().slice(0, 10)
+      const label = d.toLocaleDateString('en', { month: 'short', day: 'numeric' })
+      days.push({ date: key, label, ...(byDate[key] || { rows: 0, runs: 0 }) })
+    }
+    return days
+  }, [logs])
+
+  // Pipeline performance per run type
+  const pipelinePerf = useMemo(() => {
+    const byType = {}
+    logs.forEach(l => {
+      if (!byType[l.run_type_label]) byType[l.run_type_label] = { count: 0, totalMs: 0, ok: 0, color: RUN_TYPE_COLORS[l.run_type_label] || '#6b7280' }
+      byType[l.run_type_label].count++
+      byType[l.run_type_label].totalMs += l.duration_ms || 0
+      if (l.status === 'ok') byType[l.run_type_label].ok++
+    })
+    return Object.entries(byType).map(([type, s]) => ({
+      type,
+      count: s.count,
+      avgMs: Math.round(s.totalMs / s.count),
+      successRate: Math.round((s.ok / s.count) * 100),
+      color: s.color,
+    })).sort((a, b) => b.count - a.count)
+  }, [logs])
+
+  // Data freshness: last log date per table
+  const tableFreshness = useMemo(() => {
+    const lastSeen = {}
+    logs.forEach(l => {
+      (l.tables_affected || []).forEach(t => {
+        if (!lastSeen[t] || l.started_at > lastSeen[t]) lastSeen[t] = l.started_at
+      })
+    })
+    return Object.entries(TABLE_LABELS).map(([key, label]) => {
+      const ts = lastSeen[key]
+      const ageDays = ts ? (Date.now() - new Date(ts)) / 86400000 : null
+      const status = ageDays === null ? 'never' : ageDays < 1 ? 'fresh' : ageDays < 7 ? 'recent' : 'stale'
+      return { key, label, ts, ageDays, status }
+    })
+  }, [logs])
+
   return (
     <div className="page">
       <div className="page-top">
@@ -115,6 +177,29 @@ export default function Analytics() {
           <button className="btn small outline" onClick={loadAll} disabled={loading}>
             {loading ? 'Refreshing...' : '↻ Refresh'}
           </button>
+        </div>
+      </div>
+
+      {/* System Health Strip */}
+      <div className="an-health-strip">
+        <div className="an-health-item">
+          <span className={`an-health-dot ${llmStatus?.available ? 'green' : llmStatus === null ? 'gray' : 'red'}`} />
+          <span>LLM {llmStatus?.available ? `Online${llmStatus.model ? ` — ${llmStatus.model}` : ''}` : llmStatus === null ? 'Checking...' : 'Offline'}</span>
+        </div>
+        <div className="an-health-sep" />
+        <div className="an-health-item">
+          <span className={`an-health-dot ${errorCount > 0 ? 'orange' : errorCount === 0 ? 'green' : 'gray'}`} />
+          <span>{errorCount === null ? 'Error log...' : `${errorCount} error${errorCount !== 1 ? 's' : ''} logged`}</span>
+        </div>
+        <div className="an-health-sep" />
+        <div className="an-health-item">
+          <span className="an-health-dot gray" />
+          <span>Last run: {logs.length ? new Date(logs[0].started_at).toLocaleString() : '—'}</span>
+        </div>
+        <div className="an-health-sep" />
+        <div className="an-health-item">
+          <span className="an-health-dot gray" />
+          <span>{summary.total_runs || 0} total pipeline runs</span>
         </div>
       </div>
 
@@ -214,6 +299,90 @@ export default function Analytics() {
                     </div>
                   ))
                 })()}
+              </div>
+            </div>
+          </div>
+
+          {/* ── Activity Timeline ── */}
+          <div className="an-card an-timeline-card">
+            <div className="an-section-title">Activity — Last 14 Days</div>
+            <div className="an-timeline">
+              {(() => {
+                const max = Math.max(...activityTimeline.map(d => d.rows), 1)
+                return activityTimeline.map(d => (
+                  <div key={d.date} className="an-timeline-col" title={`${d.date}\n${d.rows.toLocaleString()} rows inserted\n${d.runs} run${d.runs !== 1 ? 's' : ''}`}>
+                    <div className="an-timeline-bar-wrap">
+                      <div
+                        className="an-timeline-bar"
+                        style={{ height: d.rows > 0 ? `${Math.max((d.rows / max) * 100, 6)}%` : '0%' }}
+                      />
+                    </div>
+                    <div className="an-timeline-label">{d.label}</div>
+                  </div>
+                ))
+              })()}
+            </div>
+          </div>
+
+          {/* ── Pipeline Performance + Data Freshness ── */}
+          <div className="an-two-col">
+            <div className="an-card">
+              <div className="an-section-title">Pipeline Performance</div>
+              {pipelinePerf.length === 0
+                ? <div className="empty-msg">No runs recorded yet</div>
+                : (
+                  <table className="an-perf-table">
+                    <thead>
+                      <tr>
+                        <th>Run Type</th>
+                        <th>Runs</th>
+                        <th>Avg Duration</th>
+                        <th>Success</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {pipelinePerf.map(p => (
+                        <tr key={p.type}>
+                          <td>
+                            <div className="an-perf-type">
+                              <span className="an-bar-dot" style={{ background: p.color }} />
+                              {p.type}
+                            </div>
+                          </td>
+                          <td>{p.count}</td>
+                          <td>{p.avgMs >= 1000 ? `${(p.avgMs / 1000).toFixed(1)}s` : `${p.avgMs}ms`}</td>
+                          <td>
+                            <div className="an-perf-rate">
+                              <div className="an-bar-track">
+                                <div className="an-bar-fill" style={{ width: `${p.successRate}%`, background: p.successRate >= 90 ? 'var(--green)' : p.successRate >= 70 ? 'var(--yellow)' : 'var(--red)' }} />
+                              </div>
+                              <span className="an-perf-pct">{p.successRate}%</span>
+                            </div>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                )
+              }
+            </div>
+
+            <div className="an-card">
+              <div className="an-section-title">Data Freshness</div>
+              <div className="an-freshness-list">
+                {tableFreshness.map(t => (
+                  <div key={t.key} className="an-freshness-row">
+                    <span className={`an-freshness-dot ${t.status}`} />
+                    <span className="an-freshness-label">{t.label}</span>
+                    <span className="an-freshness-age">
+                      {t.status === 'never' ? 'No data'
+                        : t.status === 'fresh' ? 'Today'
+                        : t.ageDays < 1 ? 'Today'
+                        : t.ageDays < 2 ? 'Yesterday'
+                        : `${Math.floor(t.ageDays)}d ago`}
+                    </span>
+                  </div>
+                ))}
               </div>
             </div>
           </div>

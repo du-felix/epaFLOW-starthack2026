@@ -2907,6 +2907,159 @@ h3 { font-size: 14px; font-weight: 600; margin: 0; }
    Analytics — Redesign
    ═══════════════════════════════════════════ */
 
+/* System health strip */
+.an-health-strip {
+  display: flex;
+  align-items: center;
+  gap: 0;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 8px 16px;
+  margin-bottom: 20px;
+  flex-wrap: wrap;
+  gap: 0;
+}
+.an-health-item {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12px;
+  color: var(--text2);
+  padding: 2px 0;
+}
+.an-health-sep {
+  width: 1px;
+  height: 16px;
+  background: var(--border);
+  margin: 0 16px;
+  flex-shrink: 0;
+}
+.an-health-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  background: var(--border);
+}
+.an-health-dot.green { background: var(--green); box-shadow: 0 0 0 2px var(--green-light); }
+.an-health-dot.red   { background: var(--red);   box-shadow: 0 0 0 2px var(--red-light); }
+.an-health-dot.orange { background: var(--orange); box-shadow: 0 0 0 2px var(--orange-light); }
+.an-health-dot.gray  { background: var(--text3); }
+
+/* Activity timeline */
+.an-timeline-card { margin-bottom: 20px; }
+.an-timeline {
+  display: flex;
+  align-items: flex-end;
+  gap: 4px;
+  height: 72px;
+}
+.an-timeline-col {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  height: 100%;
+  cursor: default;
+}
+.an-timeline-bar-wrap {
+  flex: 1;
+  width: 100%;
+  display: flex;
+  align-items: flex-end;
+}
+.an-timeline-bar {
+  width: 100%;
+  border-radius: 3px 3px 0 0;
+  background: #2563eb;
+  transition: height 0.4s ease, opacity 0.15s;
+}
+.an-timeline-col:hover .an-timeline-bar { opacity: 0.65; }
+.an-timeline-label {
+  font-size: 9px;
+  color: var(--text3);
+  margin-top: 5px;
+  white-space: nowrap;
+  overflow: hidden;
+}
+
+/* Two-column layout */
+.an-two-col {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 16px;
+  margin-bottom: 20px;
+}
+@media (max-width: 800px) { .an-two-col { grid-template-columns: 1fr; } }
+
+/* Pipeline performance table */
+.an-perf-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+}
+.an-perf-table th {
+  text-align: left;
+  padding: 6px 8px;
+  font-size: 10px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.4px;
+  color: var(--text3);
+  border-bottom: 1px solid var(--border-light);
+}
+.an-perf-table td {
+  padding: 8px 8px;
+  border-bottom: 1px solid var(--border-light);
+  color: var(--text);
+}
+.an-perf-table tr:last-child td { border-bottom: none; }
+.an-perf-type {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-weight: 500;
+}
+.an-perf-rate {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.an-perf-rate .an-bar-track { flex: 1; height: 6px; }
+.an-perf-pct {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text2);
+  min-width: 28px;
+  text-align: right;
+}
+
+/* Data freshness */
+.an-freshness-list { display: flex; flex-direction: column; gap: 10px; }
+.an-freshness-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 13px;
+}
+.an-freshness-dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+.an-freshness-dot.fresh  { background: var(--green); }
+.an-freshness-dot.recent { background: var(--yellow); }
+.an-freshness-dot.stale  { background: var(--red); }
+.an-freshness-dot.never  { background: var(--border); }
+.an-freshness-label { flex: 1; color: var(--text2); }
+.an-freshness-age {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text3);
+}
+
 .an-page-header {
   display: flex;
   align-items: flex-start;
