@@ -1850,3 +1850,126 @@ h3 { font-size: 14px; font-weight: 600; margin: 0; }
   flex-wrap: wrap;
   margin-bottom: 16px;
 }
+
+/* ═══ Import Pipeline ═══ */
+.ip-stepper {
+  display: flex;
+  align-items: center;
+  margin-bottom: 28px;
+  padding: 0 4px;
+}
+.ip-step {
+  display: flex;
+  align-items: center;
+  flex: 1;
+}
+.ip-step-num {
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  background: var(--border);
+  color: var(--text3);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-weight: 600;
+  font-size: 13px;
+  flex-shrink: 0;
+  transition: all var(--transition);
+}
+.ip-step.active .ip-step-num { background: var(--primary); color: white; }
+.ip-step.done .ip-step-num { background: var(--green); color: white; }
+.ip-step-label {
+  margin-left: 8px;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--text3);
+  white-space: nowrap;
+  transition: color var(--transition);
+}
+.ip-step.active .ip-step-label { color: var(--primary); font-weight: 600; }
+.ip-step.done .ip-step-label { color: var(--green); }
+.ip-step-line {
+  flex: 1;
+  height: 2px;
+  background: var(--border);
+  margin: 0 12px;
+  transition: background var(--transition);
+}
+.ip-step.done .ip-step-line { background: var(--green); }
+
+.ip-step-content { display: flex; flex-direction: column; gap: 16px; }
+
+.ip-dropzone { min-height: 220px; }
+
+.ip-nav-bar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 16px 0 4px;
+  border-top: 1px solid var(--border);
+  margin-top: 8px;
+}
+
+/* Export step */
+.ip-export-summary {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 12px;
+}
+.ip-export-stat {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  padding: 20px 16px;
+  text-align: center;
+  box-shadow: var(--shadow-sm);
+}
+.ip-export-stat.green { border-left: 3px solid var(--green); background: var(--green-light); }
+.ip-export-stat.red { border-left: 3px solid var(--red); background: var(--red-light); }
+.ip-export-stat-val {
+  display: block;
+  font-size: 32px;
+  font-weight: 700;
+  letter-spacing: -0.5px;
+  color: var(--text);
+}
+.ip-export-stat.green .ip-export-stat-val { color: var(--green); }
+.ip-export-stat.red .ip-export-stat-val { color: var(--red); }
+.ip-export-stat-lbl {
+  display: block;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text3);
+  text-transform: uppercase;
+  letter-spacing: 0.6px;
+  margin-top: 6px;
+}
+.ip-export-actions {
+  display: flex;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.ip-export-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 20px !important;
+  font-size: 14px !important;
+}
+.ip-table-summary {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  overflow: hidden;
+  box-shadow: var(--shadow-sm);
+}
+.ip-table-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 16px;
+  border-bottom: 1px solid var(--border-light);
+}
+.ip-table-row:last-child { border-bottom: none; }
+.ip-table-name { flex: 1; font-weight: 500; font-size: 13px; }

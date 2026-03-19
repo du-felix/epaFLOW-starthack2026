@@ -5,11 +5,12 @@ import Analytics from './components/Analytics'
 import LlmInsights from './components/LlmInsights'
 import NormalizeFlag from './components/NormalizeFlag'
 import MappingView from './components/MappingView'
+import ImportPipeline from './components/ImportPipeline'
 import { healthCheck } from './api'
 
 function App() {
   const [backendUp, setBackendUp] = useState(null)
-  const [activeTab, setActiveTab] = useState('normalize')
+  const [activeTab, setActiveTab] = useState('import')
 
   useEffect(() => {
     healthCheck().then(() => setBackendUp(true)).catch(() => setBackendUp(false))
@@ -26,6 +27,17 @@ function App() {
         </div>
         <nav className="nav">
           <div className="nav-section-label">Workflow</div>
+          <button
+            className={`nav-btn ${activeTab === 'import' ? 'active' : ''}`}
+            onClick={() => setActiveTab('import')}
+          >
+            <span className="nav-icon">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5">
+                <path d="M3 16.5v2.25A2.25 2.25 0 005.25 21h13.5A2.25 2.25 0 0021 18.75V16.5M16.5 12L12 16.5m0 0L7.5 12m4.5 4.5V3" />
+              </svg>
+            </span>
+            <span className="nav-label">Import Pipeline</span>
+          </button>
           <button
             className={`nav-btn ${activeTab === 'normalize' ? 'active' : ''}`}
             onClick={() => setActiveTab('normalize')}
@@ -95,6 +107,7 @@ function App() {
         </div>
       </aside>
       <main className="content">
+        {activeTab === 'import' && <ImportPipeline />}
         {activeTab === 'normalize' && <NormalizeFlag />}
         {activeTab === 'mapping' && <MappingView />}
         {activeTab === 'pipeline' && <Pipeline />}

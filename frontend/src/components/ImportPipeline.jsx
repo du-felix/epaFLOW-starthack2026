@@ -1,0 +1,689 @@
+import { useState, useCallback, useMemo, useRef, memo } from 'react'
+import {
+  uploadAndNormalize, bulkEdit, reflagTable,
+  updateMapping, getAvailableFields, exportMappedUrl,
+  saveToDb, exportSqliteUrl, exportMegaUrl,
+} from '../api'
+
+const STEPS = ['Upload', 'Review & Fix', 'Column Mapping', 'Export']
+
+const TABLE_LABELS = {
+  import_labs_data: 'Lab Results',
+  import_icd10_data: 'ICD-10 / OPS',
+  import_device_motion_data: 'Device Motion (Hourly)',
+  import_device_1hz_motion_data: 'Device Motion (1Hz)',
+  import_medication_inpatient_data: 'Medications',
+  import_nursing_daily_reports_data: 'Nursing Reports',
+  import_ac_data: 'epaAC Assessments',
+}
+
+// Memoized row to prevent full-table re-renders when only one cell is edited
+const DataRow = memo(function DataRow({ row, fields, editingCell, editValue, pendingEdits, onDoubleClick, onEditChange, onEditBlur, onEditKeyDown }) {
+  const hasError = row.flags.some(f => f.severity === 'error')
+  const hasWarning = row.flags.some(f => f.severity === 'warning')
+  return (
+    <tr className={hasError ? 'nf-row-err' : hasWarning ? 'nf-row-warn' : ''}>
+      <td className="nf-td-status">
+        {row.is_clean
+          ? <span className="nf-status-dot green" />
+          : <span className={`nf-status-dot ${hasError ? 'red' : 'orange'}`} />}
+        {row.edited && <span className="nf-edited-mark" title="Edited">*</span>}
+      </td>
+      <td className="nf-td-idx">{row.idx}</td>
+      {fields.map(f => {
+        const val = row.normalized[f]
+        const pendingKey = `${row.idx}-${f}`
+        const hasPending = pendingKey in pendingEdits
+        const isEditing = editingCell?.rowIdx === row.idx && editingCell?.field === f
+        const flagged = row.flags.some(fl => fl.detail?.includes(f))
+        return (
+          <td
+            key={f}
+            className={`nf-td-field${flagged ? ' nf-cell-flagged' : ''}${hasPending ? ' nf-cell-pending' : ''}`}
+            onDoubleClick={() => onDoubleClick(row.idx, f, hasPending ? pendingEdits[pendingKey] : val)}
+          >
+            {isEditing ? (
+              <input
+                className="nf-cell-input"
+                value={editValue}
+                onChange={onEditChange}
+                onBlur={onEditBlur}
+                onKeyDown={onEditKeyDown}
+                autoFocus
+              />
+            ) : (
+              <span className="nf-cell-val">
+                {hasPending ? pendingEdits[pendingKey] : (val ?? <span className="nf-null">null</span>)}
+              </span>
+            )}
+          </td>
+        )
+      })}
+      <td className="nf-td-flags">
+        {row.flags.map((fl, fi) => (
+          <span key={fi} className={`nf-flag-chip ${fl.severity}`} title={fl.detail}>
+            {fl.type.replace(/_/g, ' ')}
+          </span>
+        ))}
+      </td>
+    </tr>
+  )
+})
+
+export default function ImportPipeline() {
+  const [step, setStep] = useState(0)
+  const [uploading, setUploading] = useState(false)
+  const [session, setSession] = useState(null)
+  const [error, setError] = useState('')
+  const [dragOver, setDragOver] = useState(false)
+  const fileInput = useRef(null)
+
+  // Review step
+  const [activeTable, setActiveTable] = useState(null)
+  const [viewMode, setViewMode] = useState('all')
+  const [sortField, setSortField] = useState(null)
+  const [sortDir, setSortDir] = useState('asc')
+  const [filterSeverity, setFilterSeverity] = useState('')
+  const [editingCell, setEditingCell] = useState(null)
+  const [editValue, setEditValue] = useState('')
+  const [pendingEdits, setPendingEdits] = useState({})
+  const [saving, setSaving] = useState(false)
+  const [page, setPage] = useState(0)
+  const pageSize = 50
+
+  // Mapping step
+  const [mappingViewTab, setMappingViewTab] = useState('mapping') // 'mapping' | 'data'
+  const [mappingEdits, setMappingEdits] = useState({})
+  const [targetFields, setTargetFields] = useState({})
+  const [savingMapping, setSavingMapping] = useState(false)
+
+  // Export step
+  const [dbSaving, setDbSaving] = useState(false)
+  const [dbSaveResult, setDbSaveResult] = useState(null)
+
+  const handleUpload = async (fileList) => {
+    if (!fileList.length) return
+    setUploading(true)
+    setError('')
+    try {
+      const res = await uploadAndNormalize(Array.from(fileList))
+      setSession(res)
+      const tables = Object.keys(res.tables || {})
+      if (tables.length) {
+        setActiveTable(tables[0])
+        // Fetch all target fields in parallel
+        const results = await Promise.all(
+          tables.map(async t => {
+            try { const f = await getAvailableFields(t); return [t, f.fields] }
+            catch { return [t, []] }
+          })
+        )
+        const fieldsMap = {}
+        results.forEach(([t, f]) => { fieldsMap[t] = f })
+        setTargetFields(fieldsMap)
+      }
+      setStep(1)
+    } catch (e) {
+      setError(e.message)
+    }
+    setUploading(false)
+  }
+
+  const onDrop = useCallback((e) => {
+    e.preventDefault()
+    setDragOver(false)
+    handleUpload(e.dataTransfer.files)
+  }, [])
+
+  const tableData = session?.tables?.[activeTable]
+  const allRows = tableData?.rows || []
+  const stats = tableData?.stats || {}
+
+  const fields = useMemo(() => {
+    if (!allRows.length) return []
+    const s = new Set()
+    allRows.forEach(r => Object.keys(r.normalized).forEach(k => s.add(k)))
+    return Array.from(s).sort()
+  }, [allRows])
+
+  const displayRows = useMemo(() => {
+    let rows = allRows
+    if (viewMode === 'flagged') rows = rows.filter(r => !r.is_clean)
+    else if (viewMode === 'clean') rows = rows.filter(r => r.is_clean)
+    if (filterSeverity) rows = rows.filter(r => r.flags.some(f => f.severity === filterSeverity))
+    if (sortField) {
+      rows = [...rows].sort((a, b) => {
+        const av = a.normalized[sortField] ?? '', bv = b.normalized[sortField] ?? ''
+        const na = Number(av), nb = Number(bv)
+        if (!isNaN(na) && !isNaN(nb)) return sortDir === 'asc' ? na - nb : nb - na
+        return sortDir === 'asc' ? String(av).localeCompare(String(bv)) : String(bv).localeCompare(String(av))
+      })
+    }
+    return rows
+  }, [allRows, viewMode, filterSeverity, sortField, sortDir])
+
+  const totalPages = Math.ceil(displayRows.length / pageSize)
+  const pageRows = displayRows.slice(page * pageSize, (page + 1) * pageSize)
+
+  const startEdit = useCallback((rowIdx, field, currentValue) => {
+    setEditingCell({ rowIdx, field })
+    setEditValue(pendingEdits[`${rowIdx}-${field}`] ?? (currentValue ?? ''))
+  }, [pendingEdits])
+
+  const saveEdit = useCallback(() => {
+    if (!editingCell) return
+    setPendingEdits(prev => ({ ...prev, [`${editingCell.rowIdx}-${editingCell.field}`]: editValue }))
+    setEditingCell(null)
+    setEditValue('')
+  }, [editingCell, editValue])
+
+  const cancelEdit = useCallback(() => { setEditingCell(null); setEditValue('') }, [])
+
+  const handleKeyDown = useCallback((e) => {
+    if (e.key === 'Enter') saveEdit()
+    else if (e.key === 'Escape') cancelEdit()
+    else if (e.key === 'Tab') { e.preventDefault(); saveEdit() }
+  }, [saveEdit, cancelEdit])
+
+  const applyAllEdits = async () => {
+    if (!session || !activeTable || !Object.keys(pendingEdits).length) return
+    setSaving(true)
+    try {
+      const edits = Object.entries(pendingEdits).map(([key, value]) => {
+        const [rowIdx, ...fp] = key.split('-')
+        return { row_index: parseInt(rowIdx), field: fp.join('-'), value }
+      })
+      await bulkEdit({ sessionId: session.session_id, tableName: activeTable, edits })
+      const refreshed = await reflagTable({ sessionId: session.session_id, tableName: activeTable })
+      setSession(prev => ({
+        ...prev,
+        tables: {
+          ...prev.tables,
+          [activeTable]: { ...prev.tables[activeTable], rows: refreshed.rows, stats: refreshed.table_stats },
+        }
+      }))
+      setPendingEdits({})
+    } catch (e) {
+      setError(e.message)
+    }
+    setSaving(false)
+  }
+
+  // Mapping
+  const currentMapping = tableData?.mapping || {}
+  const mergedMapping = useMemo(() => ({ ...currentMapping, ...mappingEdits }), [currentMapping, mappingEdits])
+  const sourceColumns = useMemo(() => Object.keys(currentMapping), [currentMapping])
+  const availableTargets = targetFields[activeTable] || []
+  const mappedFields = useMemo(() => {
+    const s = new Set()
+    Object.values(mergedMapping).forEach(v => { if (v) s.add(v) })
+    return s
+  }, [mergedMapping])
+  const mappedCount = sourceColumns.filter(c => mergedMapping[c]).length
+  const unmappedCount = sourceColumns.length - mappedCount
+
+  const applyMapping = async () => {
+    if (!session || !activeTable || !Object.keys(mappingEdits).length) return
+    setSavingMapping(true)
+    try {
+      const res = await updateMapping({ sessionId: session.session_id, tableName: activeTable, mapping: mergedMapping })
+      setSession(prev => ({
+        ...prev,
+        tables: {
+          ...prev.tables,
+          [activeTable]: { ...prev.tables[activeTable], rows: res.rows, stats: res.table_stats, mapping: mergedMapping },
+        }
+      }))
+      setMappingEdits({})
+    } catch (e) {
+      setError(e.message)
+    }
+    setSavingMapping(false)
+  }
+
+  // Export
+  const handleSaveToDb = async () => {
+    if (!session) return
+    setDbSaving(true)
+    setDbSaveResult(null)
+    try {
+      const res = await saveToDb({ sessionId: session.session_id })
+      setDbSaveResult(res)
+    } catch (e) {
+      setError(e.message)
+    }
+    setDbSaving(false)
+  }
+
+  const reset = () => {
+    setStep(0); setSession(null); setActiveTable(null)
+    setPendingEdits({}); setMappingEdits({}); setDbSaveResult(null); setError('')
+    setSortField(null); setViewMode('all'); setFilterSeverity(''); setPage(0); setMappingViewTab('mapping')
+  }
+
+  const totalClean = useMemo(() =>
+    session ? Object.values(session.tables).reduce((s, t) => s + (t.stats.clean_rows || 0), 0) : 0,
+    [session])
+  const totalCorrupted = useMemo(() =>
+    session ? Object.values(session.tables).reduce((s, t) => s + (t.stats.error_rows || 0), 0) : 0,
+    [session])
+
+  return (
+    <div className="page">
+      <div className="page-top">
+        <h1 className="page-title">Import Pipeline</h1>
+        <p className="page-subtitle">Upload → Normalize &amp; Flag → Column Mapping → Export</p>
+      </div>
+
+      {/* Stepper */}
+      <div className="ip-stepper">
+        {STEPS.map((s, i) => (
+          <div key={s} className={`ip-step${step === i ? ' active' : ''}${step > i ? ' done' : ''}`}>
+            <div className="ip-step-num">{step > i ? '✓' : i + 1}</div>
+            <span className="ip-step-label">{s}</span>
+            {i < STEPS.length - 1 && <div className="ip-step-line" />}
+          </div>
+        ))}
+      </div>
+
+      {error && <div className="banner err">{error}</div>}
+
+      {/* Step 0: Upload */}
+      {step === 0 && (
+        <div
+          className={`dropzone ip-dropzone${dragOver ? ' dropzone-active' : ''}`}
+          onDragOver={(e) => { e.preventDefault(); setDragOver(true) }}
+          onDragLeave={() => setDragOver(false)}
+          onDrop={onDrop}
+          onClick={() => fileInput.current?.click()}
+        >
+          <input
+            ref={fileInput}
+            type="file"
+            multiple
+            accept=".csv,.xlsx,.xls,.pdf"
+            style={{ display: 'none' }}
+            onChange={(e) => handleUpload(e.target.files)}
+          />
+          <div className="dropzone-content">
+            <svg className="dropzone-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5">
+              <path d="M3 16.5v2.25A2.25 2.25 0 005.25 21h13.5A2.25 2.25 0 0021 18.75V16.5m-13.5-9L12 3m0 0l4.5 4.5M12 3v13.5" />
+            </svg>
+            <p className="dropzone-text">Drop CSV, XLSX, or PDF files here</p>
+            <p className="dropzone-hint">Data will be auto-normalized, flagged, and column-mapped</p>
+          </div>
+        </div>
+      )}
+
+      {uploading && (
+        <div className="loading-state">
+          <div className="loader" />
+          <p>Reading files, normalizing data, detecting column mappings...</p>
+        </div>
+      )}
+
+      {/* Step 1: Review & Fix */}
+      {step === 1 && session && (
+        <div className="ip-step-content">
+          <div className="nf-file-list">
+            {session.files?.map((f, i) => (
+              <div key={i} className={`nf-file-chip ${f.status}`}>
+                <span className="nf-file-name">{f.name}</span>
+                {f.clinic && <span className="nf-file-clinic">{f.clinic}</span>}
+                {f.status === 'ok' && <span className="nf-file-info">{f.rows} rows → {TABLE_LABELS[f.table] || f.table}</span>}
+                {f.status === 'error' && <span className="nf-file-info">{f.detail}</span>}
+              </div>
+            ))}
+          </div>
+
+          <div className="nf-table-tabs">
+            {Object.entries(session.tables).map(([tname, tdata]) => (
+              <button
+                key={tname}
+                className={`nf-table-tab ${activeTable === tname ? 'active' : ''}`}
+                onClick={() => { setActiveTable(tname); setPage(0); setEditingCell(null); setPendingEdits({}) }}
+              >
+                <span>{TABLE_LABELS[tname] || tname}</span>
+                <span className="nf-tab-stats">
+                  <span className="nf-tab-clean">{tdata.stats.clean_rows}</span>
+                  {tdata.stats.error_rows > 0 && <span className="nf-tab-err">{tdata.stats.error_rows}</span>}
+                </span>
+              </button>
+            ))}
+          </div>
+
+          {activeTable && tableData && (
+            <div className="nf-workspace">
+              <div className="nf-stats-bar">
+                <div className="nf-stat"><span className="nf-stat-val">{stats.total_rows}</span><span className="nf-stat-lbl">Total</span></div>
+                <div className="nf-stat green"><span className="nf-stat-val">{stats.clean_rows}</span><span className="nf-stat-lbl">Clean</span></div>
+                <div className="nf-stat red"><span className="nf-stat-val">{stats.error_rows}</span><span className="nf-stat-lbl">Errors</span></div>
+                <div className="nf-stat orange"><span className="nf-stat-val">{stats.warning_rows}</span><span className="nf-stat-lbl">Warnings</span></div>
+                <div className="nf-stat-spacer" />
+                {Object.keys(pendingEdits).length > 0 && (
+                  <button className="btn primary small" onClick={applyAllEdits} disabled={saving}>
+                    {saving ? 'Saving...' : `Apply ${Object.keys(pendingEdits).length} edits`}
+                  </button>
+                )}
+              </div>
+
+              <div className="nf-toolbar">
+                <div className="nf-view-toggle">
+                  {['all', 'flagged', 'clean'].map(m => (
+                    <button key={m} className={`nf-vt-btn ${viewMode === m ? 'active' : ''}`}
+                      onClick={() => { setViewMode(m); setPage(0) }}>
+                      {m === 'all' ? `All (${allRows.length})`
+                        : m === 'flagged' ? `Flagged (${allRows.filter(r => !r.is_clean).length})`
+                        : `Clean (${allRows.filter(r => r.is_clean).length})`}
+                    </button>
+                  ))}
+                </div>
+                <div className="nf-filters">
+                  <select className="nf-select" value={filterSeverity} onChange={e => { setFilterSeverity(e.target.value); setPage(0) }}>
+                    <option value="">All severities</option>
+                    <option value="error">Errors only</option>
+                    <option value="warning">Warnings only</option>
+                  </select>
+                </div>
+              </div>
+
+              <div className="nf-table-wrap">
+                <table className="nf-table">
+                  <thead>
+                    <tr>
+                      <th className="nf-th-status">Status</th>
+                      <th className="nf-th-idx">#</th>
+                      {fields.map(f => (
+                        <th key={f} className="nf-th-field" onClick={() => {
+                          if (sortField === f) setSortDir(d => d === 'asc' ? 'desc' : 'asc')
+                          else { setSortField(f); setSortDir('asc') }
+                          setPage(0)
+                        }}>
+                          <span className="nf-th-text">{f}</span>
+                          {sortField === f && <span className="nf-sort-arrow">{sortDir === 'asc' ? '↑' : '↓'}</span>}
+                        </th>
+                      ))}
+                      <th className="nf-th-flags">Flags</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {pageRows.map(row => (
+                      <DataRow
+                        key={row.idx}
+                        row={row}
+                        fields={fields}
+                        editingCell={editingCell}
+                        editValue={editValue}
+                        pendingEdits={pendingEdits}
+                        onDoubleClick={startEdit}
+                        onEditChange={e => setEditValue(e.target.value)}
+                        onEditBlur={saveEdit}
+                        onEditKeyDown={handleKeyDown}
+                      />
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+
+              {totalPages > 1 && (
+                <div className="nf-pagination">
+                  <button className="btn small outline" disabled={page === 0} onClick={() => setPage(0)}>First</button>
+                  <button className="btn small outline" disabled={page === 0} onClick={() => setPage(p => p - 1)}>Prev</button>
+                  <span className="nf-page-info">Page {page + 1} of {totalPages} ({displayRows.length} rows)</span>
+                  <button className="btn small outline" disabled={page >= totalPages - 1} onClick={() => setPage(p => p + 1)}>Next</button>
+                  <button className="btn small outline" disabled={page >= totalPages - 1} onClick={() => setPage(totalPages - 1)}>Last</button>
+                </div>
+              )}
+            </div>
+          )}
+
+          <div className="ip-nav-bar">
+            <button className="btn outline" onClick={reset}>Start Over</button>
+            <button className="btn primary" onClick={() => { setStep(2); setPage(0) }}>
+              Continue to Mapping →
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Step 2: Column Mapping */}
+      {step === 2 && session && (
+        <div className="ip-step-content">
+          <div className="nf-table-tabs">
+            {Object.entries(session.tables).map(([tname]) => (
+              <button
+                key={tname}
+                className={`nf-table-tab ${activeTable === tname ? 'active' : ''}`}
+                onClick={() => { setActiveTable(tname); setMappingEdits({}); setPendingEdits({}); setPage(0) }}
+              >
+                {TABLE_LABELS[tname] || tname}
+              </button>
+            ))}
+          </div>
+
+          {activeTable && tableData && (
+            <div className="nf-workspace">
+              {/* Sub-tabs */}
+              <div className="mv-sub-tabs">
+                <button
+                  className={`mv-sub-tab ${mappingViewTab === 'mapping' ? 'active' : ''}`}
+                  onClick={() => setMappingViewTab('mapping')}
+                >
+                  Column Mapping
+                  {unmappedCount > 0 && <span className="mv-badge orange">{unmappedCount}</span>}
+                </button>
+                <button
+                  className={`mv-sub-tab ${mappingViewTab === 'data' ? 'active' : ''}`}
+                  onClick={() => setMappingViewTab('data')}
+                >
+                  Data Preview &amp; Edit
+                </button>
+                <div className="mv-sub-spacer" />
+                <a className="btn small outline" href={exportMappedUrl(session.session_id, activeTable)} download>Export All</a>
+                <a className="btn small outline" href={exportMappedUrl(session.session_id, activeTable, true)} download>Export Clean</a>
+              </div>
+
+              {mappingViewTab === 'mapping' && (
+                <>
+                  <div className="mv-mapping-info">
+                    <div className="nf-stat green"><span className="nf-stat-val">{mappedCount}</span><span className="nf-stat-lbl">Mapped</span></div>
+                    <div className="nf-stat orange"><span className="nf-stat-val">{unmappedCount}</span><span className="nf-stat-lbl">Unmapped</span></div>
+                    <div className="nf-stat"><span className="nf-stat-val">{sourceColumns.length}</span><span className="nf-stat-lbl">Source Cols</span></div>
+                    <div className="nf-stat"><span className="nf-stat-val">{availableTargets.length}</span><span className="nf-stat-lbl">Target Fields</span></div>
+                    <div className="nf-stat-spacer" />
+                    {Object.keys(mappingEdits).length > 0 && (
+                      <button className="btn primary small" onClick={applyMapping} disabled={savingMapping}>
+                        {savingMapping ? 'Applying...' : `Apply ${Object.keys(mappingEdits).length} changes`}
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="mv-mapping-table-wrap">
+                    <table className="mv-mapping-table">
+                      <thead>
+                        <tr>
+                          <th>Source Column</th>
+                          <th>Target Field</th>
+                          <th>Status</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {sourceColumns.map(src => {
+                          const target = mergedMapping[src] || ''
+                          const edited = src in mappingEdits
+                          return (
+                            <tr key={src} className={!target ? 'mv-row-unmapped' : edited ? 'mv-row-edited' : ''}>
+                              <td className="mv-src-col"><code>{src}</code></td>
+                              <td className="mv-target-col">
+                                <select
+                                  className="mv-mapping-select"
+                                  value={target}
+                                  onChange={e => setMappingEdits(prev => ({ ...prev, [src]: e.target.value }))}
+                                >
+                                  <option value="">-- unmapped --</option>
+                                  {availableTargets.map(f => (
+                                    <option key={f} value={f} disabled={mappedFields.has(f) && mergedMapping[src] !== f}>
+                                      {f}{mappedFields.has(f) && mergedMapping[src] !== f ? ' (used)' : ''}
+                                    </option>
+                                  ))}
+                                </select>
+                              </td>
+                              <td>
+                                {target ? <span className="pill green">Mapped</span> : <span className="pill orange">Unmapped</span>}
+                                {edited && <span className="pill blue" style={{ marginLeft: 4 }}>Edited</span>}
+                              </td>
+                            </tr>
+                          )
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                </>
+              )}
+
+              {mappingViewTab === 'data' && (
+                <>
+                  <div className="nf-stats-bar">
+                    <div className="nf-stat"><span className="nf-stat-val">{allRows.length}</span><span className="nf-stat-lbl">Rows</span></div>
+                    <div className="nf-stat green"><span className="nf-stat-val">{stats.clean_rows}</span><span className="nf-stat-lbl">Clean</span></div>
+                    <div className="nf-stat red"><span className="nf-stat-val">{stats.error_rows}</span><span className="nf-stat-lbl">Errors</span></div>
+                    <div className="nf-stat-spacer" />
+                    {Object.keys(pendingEdits).length > 0 && (
+                      <button className="btn primary small" onClick={applyAllEdits} disabled={saving}>
+                        {saving ? 'Saving...' : `Apply ${Object.keys(pendingEdits).length} edits`}
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="nf-table-wrap">
+                    <table className="nf-table">
+                      <thead>
+                        <tr>
+                          <th className="nf-th-status">Status</th>
+                          <th className="nf-th-idx">#</th>
+                          {fields.map(f => (
+                            <th key={f} className="nf-th-field" onClick={() => {
+                              if (sortField === f) setSortDir(d => d === 'asc' ? 'desc' : 'asc')
+                              else { setSortField(f); setSortDir('asc') }
+                              setPage(0)
+                            }}>
+                              <span className="nf-th-text">{f}</span>
+                              {sortField === f && <span className="nf-sort-arrow">{sortDir === 'asc' ? '↑' : '↓'}</span>}
+                            </th>
+                          ))}
+                          <th className="nf-th-flags">Flags</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {pageRows.map(row => (
+                          <DataRow
+                            key={row.idx}
+                            row={row}
+                            fields={fields}
+                            editingCell={editingCell}
+                            editValue={editValue}
+                            pendingEdits={pendingEdits}
+                            onDoubleClick={startEdit}
+                            onEditChange={e => setEditValue(e.target.value)}
+                            onEditBlur={saveEdit}
+                            onEditKeyDown={handleKeyDown}
+                          />
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+
+                  {totalPages > 1 && (
+                    <div className="nf-pagination">
+                      <button className="btn small outline" disabled={page === 0} onClick={() => setPage(0)}>First</button>
+                      <button className="btn small outline" disabled={page === 0} onClick={() => setPage(p => p - 1)}>Prev</button>
+                      <span className="nf-page-info">Page {page + 1} of {totalPages} ({displayRows.length} rows)</span>
+                      <button className="btn small outline" disabled={page >= totalPages - 1} onClick={() => setPage(p => p + 1)}>Next</button>
+                      <button className="btn small outline" disabled={page >= totalPages - 1} onClick={() => setPage(totalPages - 1)}>Last</button>
+                    </div>
+                  )}
+                </>
+              )}
+            </div>
+          )}
+
+          <div className="ip-nav-bar">
+            <button className="btn outline" onClick={() => setStep(1)}>← Back to Review</button>
+            <button className="btn primary" onClick={() => setStep(3)}>Continue to Export →</button>
+          </div>
+        </div>
+      )}
+
+      {/* Step 3: Export */}
+      {step === 3 && session && (
+        <div className="ip-step-content">
+          <div className="ip-export-summary">
+            <div className="ip-export-stat green">
+              <span className="ip-export-stat-val">{totalClean}</span>
+              <span className="ip-export-stat-lbl">Clean Rows</span>
+            </div>
+            <div className="ip-export-stat red">
+              <span className="ip-export-stat-val">{totalCorrupted}</span>
+              <span className="ip-export-stat-lbl">Corrupted Rows</span>
+            </div>
+            <div className="ip-export-stat">
+              <span className="ip-export-stat-val">{Object.keys(session.tables).length}</span>
+              <span className="ip-export-stat-lbl">Tables</span>
+            </div>
+            <div className="ip-export-stat">
+              <span className="ip-export-stat-val">{session.files?.length || 0}</span>
+              <span className="ip-export-stat-lbl">Files Imported</span>
+            </div>
+          </div>
+
+          <div className="ip-export-actions">
+            <button
+              className="btn primary ip-export-btn"
+              onClick={handleSaveToDb}
+              disabled={dbSaving || !!dbSaveResult}
+            >
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" width="18" height="18">
+                <path d="M20 7H4a2 2 0 00-2 2v9a2 2 0 002 2h16a2 2 0 002-2V9a2 2 0 00-2-2z" />
+                <path d="M16 3H8a2 2 0 00-2 2v2h12V5a2 2 0 00-2-2z" />
+                <path d="M12 12v4m-2-2h4" />
+              </svg>
+              {dbSaving ? 'Saving...' : dbSaveResult ? 'Saved to Database ✓' : 'Save to Database'}
+            </button>
+            <a className="btn primary ip-export-btn" href={exportSqliteUrl(session.session_id)} download>
+              <svg viewBox="0 0 20 20" fill="currentColor" width="18" height="18">
+                <path d="M10.75 2.75a.75.75 0 00-1.5 0v8.614L6.295 8.235a.75.75 0 10-1.09 1.03l4.25 4.5a.75.75 0 001.09 0l4.25-4.5a.75.75 0 00-1.09-1.03l-2.955 3.129V2.75z" />
+                <path d="M3.5 12.75a.75.75 0 00-1.5 0v2.5A2.75 2.75 0 004.75 18h10.5A2.75 2.75 0 0018 15.25v-2.5a.75.75 0 00-1.5 0v2.5c0 .69-.56 1.25-1.25 1.25H4.75c-.69 0-1.25-.56-1.25-1.25v-2.5z" />
+              </svg>
+              Download SQLite (epaCC Schema)
+            </a>
+            <a className="btn outline ip-export-btn" href={exportMegaUrl(session.session_id)} download>
+              Export All (CSV)
+            </a>
+          </div>
+
+          {dbSaveResult && (
+            <div className="banner ok-banner">
+              Saved {dbSaveResult.total_clean ?? dbSaveResult.total_inserted} clean rows to database
+              {dbSaveResult.total_corrupted > 0 && ` (${dbSaveResult.total_corrupted} corrupted skipped)`}
+            </div>
+          )}
+
+          <div className="ip-table-summary">
+            {Object.entries(session.tables).map(([tname, tdata]) => (
+              <div key={tname} className="ip-table-row">
+                <span className="ip-table-name">{TABLE_LABELS[tname] || tname}</span>
+                <span className="pill green">{tdata.stats.clean_rows} clean</span>
+                {tdata.stats.error_rows > 0 && <span className="pill red">{tdata.stats.error_rows} errors</span>}
+              </div>
+            ))}
+          </div>
+
+          <div className="ip-nav-bar">
+            <button className="btn outline" onClick={() => setStep(2)}>← Back to Mapping</button>
+            <button className="btn outline" onClick={reset}>Start New Import</button>
+          </div>
+        </div>
+      )}
+    </div>
+  )
+}
