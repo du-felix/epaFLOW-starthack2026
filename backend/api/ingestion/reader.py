@@ -36,15 +36,47 @@ def _read_csv(path):
 
 
 def _read_excel(path):
-    """Read XLSX file."""
+    """Read XLSX file.
+
+    Handles "CSV-in-Excel" files where someone saved CSV text into a
+    spreadsheet — all data ends up in one (or a few) columns as
+    comma-separated strings.  We detect this and reconstruct the
+    proper DataFrame from the raw cell text.
+    """
     try:
         df = pd.read_excel(path, dtype=str, engine='openpyxl')
-        # Handle CSV-in-Excel (all data in one column)
-        if len(df.columns) == 1 and ',' in str(df.columns[0]):
-            raw = pd.read_excel(path, dtype=str, engine='openpyxl', header=None)
-            text = '\n'.join(raw.iloc[:, 0].astype(str).tolist())
-            df = pd.read_csv(io.StringIO(str(df.columns[0]) + '\n' + text), dtype=str)
+
+        # Detect CSV-in-Excel: first column header contains commas
+        if ',' in str(df.columns[0]):
+            df = _rebuild_csv_in_excel(path)
+
         return df
+    except Exception:
+        return pd.DataFrame()
+
+
+def _rebuild_csv_in_excel(path):
+    """Reconstruct a proper DataFrame from a CSV-in-Excel file."""
+    raw = pd.read_excel(path, dtype=str, engine='openpyxl', header=None)
+
+    # Join all columns per row (handles data that spilled into
+    # multiple columns due to embedded commas in values)
+    lines = []
+    for _, row in raw.iterrows():
+        parts = [
+            str(v) for v in row.values
+            if v is not None and str(v).strip() != 'nan'
+        ]
+        lines.append(','.join(parts))
+
+    if not lines:
+        return pd.DataFrame()
+
+    text = '\n'.join(lines)
+    try:
+        return pd.read_csv(
+            io.StringIO(text), dtype=str, on_bad_lines='skip'
+        )
     except Exception:
         return pd.DataFrame()
 
@@ -78,23 +110,94 @@ def _read_pdf(path):
 
     if columns and all_rows:
         return pd.DataFrame(all_rows, columns=columns)
-    return pd.DataFrame()
+
+    # Fallback: parse structured text pages (e.g., nursing reports)
+    return _parse_pdf_text(path)
+
+
+def _parse_pdf_text(path):
+    """Parse structured text PDF pages into a DataFrame.
+
+    Extracts key-value pairs from each page using heuristic line parsing.
+    Each page becomes one row.
+    """
+    import re
+    try:
+        import pdfplumber
+    except ImportError:
+        return pd.DataFrame()
+
+    rows = []
+    try:
+        with pdfplumber.open(path) as pdf:
+            for page in pdf.pages:
+                text = page.extract_text()
+                if not text:
+                    continue
+                row = {}
+                report_lines = []
+                in_report = False
+                for line in text.split('\n'):
+                    line = line.strip()
+                    if not line:
+                        continue
+                    # Combined Date + Shift line
+                    dm = re.match(
+                        r'^Date\s*:\s*(\S+)\s+Shift\s*:\s*(.+)$', line, re.I)
+                    if dm:
+                        row['date'] = dm.group(1).strip()
+                        row['shift'] = dm.group(2).strip()
+                        in_report = False
+                        continue
+                    # Key: Value patterns
+                    m = re.match(r'^(Date|Shift|Patient\s*ID|Case\s*ID|Ward)\s*:\s*(.+)$',
+                                 line, re.IGNORECASE)
+                    if m:
+                        key = m.group(1).strip().lower().replace(' ', '_')
+                        val = m.group(2).strip()
+                        row[key] = val
+                        in_report = False
+                        continue
+                    if line.lower() in ('report', 'patient information'):
+                        in_report = line.lower() == 'report'
+                        continue
+                    if in_report or (not m and row and 'date' in row):
+                        report_lines.append(line)
+                if report_lines:
+                    row['report_text'] = ' '.join(report_lines)
+                if row:
+                    rows.append(row)
+    except Exception:
+        return pd.DataFrame()
+
+    if not rows:
+        return pd.DataFrame()
+
+    return pd.DataFrame(rows).fillna('')
 
 
 def _sniff_separator(path):
-    """Auto-detect CSV separator (comma, semicolon, tab, pipe)."""
+    """Auto-detect CSV separator (comma, semicolon, tab, pipe).
+
+    Uses the first line column count as ground truth — the separator
+    that produces the most columns in line 1 wins.
+    """
     try:
         with open(path, 'r', encoding='utf-8', errors='replace') as f:
-            sample = f.read(4096)
-        try:
-            dialect = csv.Sniffer().sniff(sample, delimiters=',;\t|')
-            return dialect.delimiter
-        except csv.Error:
-            pass
-        # Fallback: count occurrences
-        for sep in [';', '\t', ',', '|']:
-            if sample.count(sep) > sample.count('\n'):
-                return sep
+            sample = f.read(8192)
+
+        first_line = sample.split('\n')[0]
+
+        # Pick the separator that splits the header into the most columns
+        best_sep = ','
+        best_count = 1
+        for sep in [',', ';', '\t', '|']:
+            count = first_line.count(sep) + 1
+            if count > best_count:
+                best_count = count
+                best_sep = sep
+
+        return best_sep
     except Exception:
         pass
     return ','

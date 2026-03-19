@@ -305,6 +305,10 @@ class ImportAcData(models.Model):
 class ImportLabsData(models.Model):
     """tbImportLabsData — Laboratory values with flags and reference ranges."""
     case_id = models.BigIntegerField(null=True, blank=True, db_index=True)
+    source_clinic = models.CharField(max_length=64, blank=True, default='')
+    patient_id = models.CharField(max_length=256, blank=True, default='')
+    gender = models.CharField(max_length=16, blank=True, default='')
+    age = models.CharField(max_length=16, blank=True, default='')
     specimen_datetime = models.CharField(max_length=256, blank=True, default='')
     sodium_mmol_l = models.CharField(max_length=256, blank=True, default='')
     sodium_flag = models.CharField(max_length=256, blank=True, default='')
@@ -374,6 +378,8 @@ class ImportLabsData(models.Model):
 class ImportIcd10Data(models.Model):
     """tbImportIcd10Data — Diagnosis and procedure codes."""
     case_id = models.BigIntegerField(null=True, blank=True, db_index=True)
+    source_clinic = models.CharField(max_length=64, blank=True, default='')
+    patient_id = models.CharField(max_length=256, blank=True, default='')
     ward = models.CharField(max_length=256, blank=True, default='')
     admission_date = models.CharField(max_length=256, blank=True, default='')
     discharge_date = models.CharField(max_length=256, blank=True, default='')
@@ -392,6 +398,7 @@ class ImportIcd10Data(models.Model):
 class ImportDeviceMotionData(models.Model):
     """tbImportDeviceMotionData — Hourly aggregated motion/fall sensor data."""
     case_id = models.BigIntegerField(null=True, blank=True, db_index=True)
+    source_clinic = models.CharField(max_length=64, blank=True, default='')
     timestamp = models.DateTimeField(null=True, blank=True)
     patient_id = models.CharField(max_length=256, blank=True, default='')
     movement_index_0_100 = models.CharField(max_length=256, blank=True, default='')
@@ -408,6 +415,7 @@ class ImportDeviceMotionData(models.Model):
 class ImportDevice1HzMotionData(models.Model):
     """tbImportDevice1HzMotionData — Raw 1Hz accelerometer + pressure mat data."""
     case_id = models.BigIntegerField(null=True, blank=True, db_index=True)
+    source_clinic = models.CharField(max_length=64, blank=True, default='')
     timestamp = models.DateTimeField(null=True, blank=True)
     patient_id = models.CharField(max_length=256, blank=True, default='')
     device_id = models.CharField(max_length=256, blank=True, default='')
@@ -434,6 +442,7 @@ class ImportDevice1HzMotionData(models.Model):
 class ImportMedicationInpatientData(models.Model):
     """tbImportMedicationInpatientData — Medication orders, changes, administrations."""
     case_id = models.BigIntegerField(null=True, blank=True, db_index=True)
+    source_clinic = models.CharField(max_length=64, blank=True, default='')
     patient_id = models.CharField(max_length=256, blank=True, default='')
     record_type = models.CharField(max_length=256, blank=True, default='')
     encounter_id = models.CharField(max_length=256, blank=True, default='')
@@ -467,6 +476,7 @@ class ImportMedicationInpatientData(models.Model):
 class ImportNursingDailyReportsData(models.Model):
     """tbImportNursingDailyReportsData — Free-text nursing shift notes."""
     case_id = models.BigIntegerField(null=True, blank=True, db_index=True)
+    source_clinic = models.CharField(max_length=64, blank=True, default='')
     patient_id = models.CharField(max_length=256, blank=True, default='')
     ward = models.CharField(max_length=256, blank=True, default='')
     report_date = models.CharField(max_length=256, blank=True, default='')
