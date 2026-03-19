@@ -1205,6 +1205,236 @@ def export_mega_csv(session_id):
 
 
 # ---------------------------------------------------------------------------
+# SQLite export (matches SQL Server schema from CreateImportTables.sql)
+# ---------------------------------------------------------------------------
+
+def _read_sql_schema():
+    """Parse CreateImportTables.sql and return {table_name: [(col, type), ...]}."""
+    from django.conf import settings
+    sql_path = os.path.join(
+        settings.BASE_DIR.parent, 'source', 'DB', 'CreateImportTables.sql',
+    )
+    with open(sql_path, 'r', encoding='utf-8') as f:
+        sql = f.read()
+
+    tables = {}
+    # Split on 'create table'
+    parts = re.split(r'create\s+table\s+', sql, flags=re.IGNORECASE)
+    for part in parts[1:]:  # skip preamble
+        # Table name
+        m = re.match(r'(\w+)\s*\(', part)
+        if not m:
+            continue
+        tbl_name = m.group(1)
+        # Extract column definitions
+        body = part[m.end():]
+        cols = []
+        for line in body.split('\n'):
+            line = line.strip().rstrip(',')
+            if not line or line.startswith('constraint') or line.startswith(')'):
+                continue
+            tokens = line.split()
+            if len(tokens) >= 2 and not tokens[0].lower().startswith('constraint'):
+                col_name = tokens[0]
+                col_type = tokens[1].lower()
+                if 'identity' in line.lower():
+                    continue  # skip auto-increment ID columns
+                cols.append((col_name, col_type))
+        tables[tbl_name] = cols
+    return tables
+
+
+# Map our internal table names → SQL table names
+_TABLE_NAME_TO_SQL = {
+    'case_data': 'tbCaseData',
+    'import_ac_data': 'tbImportAcData',
+    'import_labs_data': 'tbImportLabsData',
+    'import_icd10_data': 'tbImportIcd10Data',
+    'import_device_motion_data': 'tbImportDeviceMotionData',
+    'import_device_1hz_motion_data': 'tbImportDevice1HzMotionData',
+    'import_medication_inpatient_data': 'tbImportMedicationInpatientData',
+    'import_nursing_daily_reports_data': 'tbImportNursingDailyReportsData',
+}
+
+
+def _field_to_sql_col(field_name, sql_cols_lower):
+    """Map a normalized field name to the SQL column name.
+
+    Strategy:
+    - Try 'co' + field_name (case-insensitive)
+    - Try 'co' + CamelCase(field_name)
+    - Try exact match (some cols like 'prescriber_role' have no co prefix)
+    """
+    lower_map = {c.lower(): c for c in sql_cols_lower}
+
+    # Direct: co + field
+    candidate = f'co{field_name}'.lower()
+    if candidate in lower_map:
+        return lower_map[candidate]
+
+    # CamelCase: co + CamelCase
+    parts = field_name.split('_')
+    camel = 'co' + ''.join(p.capitalize() for p in parts)
+    if camel.lower() in lower_map:
+        return lower_map[camel.lower()]
+
+    # No prefix
+    if field_name.lower() in lower_map:
+        return lower_map[field_name.lower()]
+
+    # E0I/E2I/E3I fields: co + uppercase
+    if re.match(r'e[023]i\d+', field_name, re.IGNORECASE):
+        upper = f'co{field_name.upper()}'
+        if upper.lower() in lower_map:
+            return lower_map[upper.lower()]
+
+    return None
+
+
+def _sqlite_type(sql_type):
+    """Map SQL Server type to SQLite type."""
+    sql_type = sql_type.split('(')[0].lower()
+    if sql_type in ('bigint', 'smallint', 'int'):
+        return 'INTEGER'
+    if sql_type in ('datetime',):
+        return 'TEXT'
+    if sql_type.startswith('numeric'):
+        return 'REAL'
+    return 'TEXT'
+
+
+def export_sqlite(session_id, clinic_name=None):
+    """Export session data as SQLite3 database matching the SQL Server schema.
+
+    Returns (sqlite_bytes, filename) or (None, error_message).
+    """
+    import sqlite3
+    import tempfile
+
+    session = _sessions.get(session_id)
+    if not session:
+        return None, 'Session not found'
+
+    sql_schema = _read_sql_schema()
+
+    # Create temp SQLite file
+    tmp = tempfile.NamedTemporaryFile(suffix='.sqlite3', delete=False)
+    tmp.close()
+
+    try:
+        conn = sqlite3.connect(tmp.name)
+        cursor = conn.cursor()
+
+        # Create all tables from the SQL schema
+        for sql_table, columns in sql_schema.items():
+            # Add coId as auto-increment primary key
+            col_defs = ['coId INTEGER PRIMARY KEY AUTOINCREMENT']
+            for col_name, col_type in columns:
+                col_defs.append(f'{col_name} {_sqlite_type(col_type)}')
+            create_sql = f'CREATE TABLE {sql_table} ({", ".join(col_defs)})'
+            cursor.execute(create_sql)
+
+        # Build field→SQL column mappings for each table
+        for internal_name, sql_name in _TABLE_NAME_TO_SQL.items():
+            if sql_name not in sql_schema:
+                continue
+            sql_cols = {c[0]: c[1] for c in sql_schema[sql_name]}
+            sql_col_names = list(sql_cols.keys())
+
+            if internal_name == 'case_data':
+                # Insert derived case data
+                case_rows = _derive_case_data(session)
+                if clinic_name:
+                    clinic_case_ids = set()
+                    for td in session['tables'].values():
+                        for r in td['rows']:
+                            if r.get('clinic') == clinic_name and r['is_clean']:
+                                cid = r['normalized'].get('case_id')
+                                if cid:
+                                    clinic_case_ids.add(str(cid))
+                    case_rows = [c for c in case_rows
+                                 if str(c.get('case_id', '')) in clinic_case_ids]
+
+                # Map case_data fields to SQL columns
+                field_map = {}
+                for field in _CASE_DATA_COLUMNS:
+                    sql_col = _field_to_sql_col(field, sql_col_names)
+                    if sql_col:
+                        field_map[field] = sql_col
+
+                # Special mapping: case_id → coE2I222, patient_id → coPatientId
+                if 'case_id' not in field_map:
+                    field_map['case_id'] = 'coE2I222'
+                if 'patient_id' not in field_map:
+                    field_map['patient_id'] = 'coPatientId'
+
+                for row in case_rows:
+                    mapped_cols = []
+                    vals = []
+                    for field, sql_col in field_map.items():
+                        v = row.get(field)
+                        if v is not None and str(v).strip():
+                            mapped_cols.append(sql_col)
+                            vals.append(str(v))
+                    if mapped_cols:
+                        placeholders = ', '.join(['?'] * len(vals))
+                        col_str = ', '.join(mapped_cols)
+                        cursor.execute(
+                            f'INSERT INTO {sql_name} ({col_str}) VALUES ({placeholders})',
+                            vals,
+                        )
+                continue
+
+            # Normal tables
+            if internal_name not in session['tables']:
+                continue
+
+            table_data = session['tables'][internal_name]
+            mapping = table_data['mapping']
+            target_fields = set(mapping.values())
+
+            # Build field → SQL column map
+            field_map = {}
+            for field in target_fields:
+                sql_col = _field_to_sql_col(field, sql_col_names)
+                if sql_col:
+                    field_map[field] = sql_col
+
+            for row in table_data['rows']:
+                if not row['is_clean']:
+                    continue
+                if clinic_name and row.get('clinic') != clinic_name:
+                    continue
+
+                mapped_cols = []
+                vals = []
+                for field, sql_col in field_map.items():
+                    v = row['normalized'].get(field)
+                    if v is not None and str(v).strip():
+                        mapped_cols.append(sql_col)
+                        vals.append(str(v))
+                if mapped_cols:
+                    placeholders = ', '.join(['?'] * len(vals))
+                    col_str = ', '.join(mapped_cols)
+                    cursor.execute(
+                        f'INSERT INTO {sql_name} ({col_str}) VALUES ({placeholders})',
+                        vals,
+                    )
+
+        conn.commit()
+        conn.close()
+
+        with open(tmp.name, 'rb') as f:
+            db_bytes = f.read()
+
+        suffix = f'_{clinic_name.lower().replace(" ", "_")}' if clinic_name else ''
+        return db_bytes, f'epacc_export{suffix}.sqlite3'
+
+    finally:
+        os.unlink(tmp.name)
+
+
+# ---------------------------------------------------------------------------
 # Session retrieval
 # ---------------------------------------------------------------------------
 

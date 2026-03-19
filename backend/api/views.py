@@ -342,6 +342,25 @@ def export_mega_view(request, session_id):
 
 
 @api_view(['POST'])
+def run_validation_view(request):
+    """Run ohneFehler pipeline validation tests."""
+    from .ingestion.validation_service import run_validation
+    return Response(run_validation())
+
+
+@api_view(['GET'])
+def export_sqlite_view(request, session_id, clinic_name=None):
+    """Export session data as SQLite3 database matching the SQL Server schema."""
+    from .ingestion.normalize_service import export_sqlite
+    db_bytes, info = export_sqlite(session_id, clinic_name=clinic_name)
+    if db_bytes is None:
+        return Response({'error': info}, status=404)
+    response = HttpResponse(db_bytes, content_type='application/x-sqlite3')
+    response['Content-Disposition'] = f'attachment; filename="{info}"'
+    return response
+
+
+@api_view(['POST'])
 def reflag_view(request):
     """Re-run flagging on a session table."""
     from .ingestion.normalize_service import reflag_table

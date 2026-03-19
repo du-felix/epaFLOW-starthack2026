@@ -1676,3 +1676,227 @@ h3 { font-size: 14px; font-weight: 600; margin: 0; }
   cursor: pointer;
 }
 .mv-mapping-select:focus { border-color: var(--primary); outline: none; }
+
+/* ═══════════════════════════════════════════
+   Validation Page
+   ═══════════════════════════════════════════ */
+
+.val-controls {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  margin-bottom: 20px;
+}
+.val-loading {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  color: var(--text2);
+  font-size: 13px;
+}
+.val-loading-bar {
+  width: 120px;
+  height: 4px;
+  border-radius: 2px;
+  background: var(--border);
+  overflow: hidden;
+  position: relative;
+}
+.val-loading-bar::after {
+  content: '';
+  position: absolute;
+  left: 0; top: 0; bottom: 0;
+  width: 40%;
+  background: var(--primary);
+  border-radius: 2px;
+  animation: val-slide 1s ease-in-out infinite;
+}
+@keyframes val-slide {
+  0% { transform: translateX(-100%); }
+  100% { transform: translateX(350%); }
+}
+
+/* Summary cards */
+.val-summary {
+  display: flex;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 20px;
+}
+.val-summary-card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  padding: 16px 24px;
+  text-align: center;
+  min-width: 120px;
+}
+.val-summary-card.green { border-color: var(--green); background: var(--green-light); }
+.val-summary-card.orange { border-color: var(--orange); background: var(--orange-light); }
+.val-summary-card.red { border-color: var(--red); background: var(--red-light); }
+.val-summary-big {
+  display: block;
+  font-size: 28px;
+  font-weight: 700;
+  line-height: 1.2;
+}
+.val-summary-card.green .val-summary-big { color: var(--green); }
+.val-summary-card.orange .val-summary-big { color: var(--orange); }
+.val-summary-card.red .val-summary-big { color: var(--red); }
+.val-summary-label {
+  display: block;
+  font-size: 12px;
+  color: var(--text2);
+  margin-top: 4px;
+}
+
+/* Results table */
+.val-results {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  overflow: hidden;
+}
+.val-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+}
+.val-table th {
+  text-align: left;
+  padding: 10px 12px;
+  background: var(--bg);
+  border-bottom: 1px solid var(--border);
+  font-weight: 600;
+  font-size: 11px;
+  text-transform: uppercase;
+  color: var(--text2);
+}
+.val-table td {
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--border-light);
+}
+.val-row { cursor: pointer; transition: background 0.1s; }
+.val-row:hover { background: var(--surface-hover); }
+.val-file { font-family: monospace; font-size: 12px; }
+
+.val-badge {
+  display: inline-block;
+  padding: 2px 8px;
+  border-radius: 4px;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.5px;
+}
+.val-badge.green { background: var(--green-light); color: var(--green); }
+.val-badge.orange { background: var(--orange-light); color: var(--orange); }
+.val-badge.red { background: var(--red-light); color: var(--red); }
+.val-badge.grey { background: var(--bg); color: var(--text3); }
+
+.val-accuracy {
+  font-weight: 700;
+  font-size: 14px;
+}
+.val-accuracy.green { color: var(--green); }
+.val-accuracy.orange { color: var(--orange); }
+.val-accuracy.red { color: var(--red); }
+.val-detail-text { color: var(--text3); font-size: 12px; }
+.val-expand-btn { font-size: 10px !important; padding: 2px 6px !important; }
+
+/* Expanded detail panel */
+.val-detail-row { background: var(--bg); }
+.val-detail-panel { padding: 16px; }
+.val-detail-panel h4 {
+  font-size: 13px;
+  margin: 0 0 12px 0;
+  color: var(--text);
+}
+
+/* Field accuracy grid */
+.val-field-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+  gap: 10px;
+  margin-bottom: 20px;
+}
+.val-field-card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 10px;
+}
+.val-field-card.green { border-left: 3px solid var(--green); }
+.val-field-card.orange { border-left: 3px solid var(--orange); }
+.val-field-card.red { border-left: 3px solid var(--red); }
+.val-field-name { font-weight: 600; font-size: 12px; font-family: monospace; margin-bottom: 6px; }
+.val-field-bar {
+  height: 6px;
+  background: var(--border);
+  border-radius: 3px;
+  overflow: hidden;
+  margin-bottom: 4px;
+}
+.val-field-fill {
+  height: 100%;
+  border-radius: 3px;
+  transition: width 0.3s;
+}
+.val-field-card.green .val-field-fill { background: var(--green); }
+.val-field-card.orange .val-field-fill { background: var(--orange); }
+.val-field-card.red .val-field-fill { background: var(--red); }
+.val-field-pct { font-size: 11px; color: var(--text2); }
+.val-field-mismatches { margin-top: 6px; }
+.val-mismatch-row {
+  display: flex;
+  gap: 8px;
+  font-size: 10px;
+  padding: 2px 0;
+  color: var(--text3);
+}
+.val-mm-key { font-weight: 600; min-width: 40px; }
+.val-mm-expected { color: var(--green); }
+.val-mm-got { color: var(--red); }
+
+/* Mismatch table */
+.val-mismatch-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+}
+.val-mismatch-table th {
+  text-align: left;
+  padding: 6px 10px;
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+  font-weight: 600;
+  font-size: 11px;
+}
+.val-mismatch-table td {
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--border-light);
+  font-family: monospace;
+  font-size: 11px;
+}
+.val-expected { color: var(--green); }
+.val-got { color: var(--red); }
+
+.val-section-title {
+  font-size: 15px;
+  font-weight: 600;
+  margin: 0 0 10px;
+  color: var(--text);
+}
+
+.val-detail-stats {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 16px;
+  font-size: 13px;
+  color: var(--text-secondary);
+}
+.val-detail-stats span { white-space: nowrap; }
+
+.val-badge.small {
+  font-size: 10px;
+  padding: 1px 5px;
+}

@@ -37,6 +37,10 @@ export async function runAccuracyTest() {
   return request('/accuracy-test/', { method: 'POST' })
 }
 
+export async function runValidation() {
+  return request('/validate/', { method: 'POST' })
+}
+
 export async function runClinicHarmonization({ dryRun = false } = {}) {
   const params = 'verbose=1' + (dryRun ? '&dry_run=1' : '')
   return request(`/clinic-harmonize/?${params}`, { method: 'POST' })
@@ -124,4 +128,11 @@ export function exportClinicZipUrl(sessionId, clinicName) {
 
 export function exportMegaUrl(sessionId) {
   return `${API_URL}/export-mega/${sessionId}/`
+}
+
+export function exportSqliteUrl(sessionId, clinicName = null) {
+  if (clinicName) {
+    return `${API_URL}/export-sqlite/${sessionId}/${encodeURIComponent(clinicName)}/`
+  }
+  return `${API_URL}/export-sqlite/${sessionId}/`
 }

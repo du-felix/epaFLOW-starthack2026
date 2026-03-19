@@ -1,5 +1,5 @@
 import { useState, useCallback, useMemo, useRef } from 'react'
-import { uploadAndNormalize, editRow, bulkEdit, exportCleanUrl, exportClinicZipUrl, exportMegaUrl, reflagTable } from '../api'
+import { uploadAndNormalize, editRow, bulkEdit, exportCleanUrl, exportClinicZipUrl, exportMegaUrl, exportSqliteUrl, reflagTable } from '../api'
 
 const TABLE_LABELS = {
   import_labs_data: 'Lab Results',
@@ -279,6 +279,10 @@ export default function NormalizeFlag() {
                 <a className="btn small outline nf-mega-export-btn"
                    href={exportMegaUrl(session.session_id)} download>
                   All Tables Merged (CSV)
+                </a>
+                <a className="btn small outline nf-mega-export-btn"
+                   href={exportSqliteUrl(session.session_id)} download>
+                  SQLite3 Export (DB Schema)
                 </a>
               </div>
             </div>

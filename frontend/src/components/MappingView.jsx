@@ -1,5 +1,5 @@
 import { useState, useCallback, useMemo, useRef } from 'react'
-import { uploadAndNormalize, updateMapping, exportMappedUrl, exportClinicZipUrl, exportMegaUrl, getAvailableFields, editRow, bulkEdit, reflagTable } from '../api'
+import { uploadAndNormalize, updateMapping, exportMappedUrl, exportClinicZipUrl, exportMegaUrl, exportSqliteUrl, getAvailableFields, editRow, bulkEdit, reflagTable } from '../api'
 
 const CLINIC_COLORS = ['#4f8cff', '#34d399', '#f59e42', '#ef4444', '#a78bfa', '#f472b6', '#facc15', '#38bdf8']
 
@@ -290,6 +290,27 @@ export default function MappingView() {
                 <a className="btn small outline nf-mega-export-btn"
                    href={exportMegaUrl(session.session_id)} download>
                   All Tables Merged (CSV)
+                </a>
+              </div>
+              <div className="nf-clinic-exports" style={{ marginTop: 8 }}>
+                <span className="nf-clinic-exports-label">SQLite3 export (matches DB schema):</span>
+                {session.clinics.map((c, i) => (
+                  <a
+                    key={c.name}
+                    className="btn small outline nf-clinic-export-btn"
+                    href={exportSqliteUrl(session.session_id, c.name)}
+                    download
+                    style={{ '--clinic-color': CLINIC_COLORS[i % CLINIC_COLORS.length] }}
+                  >
+                    <svg viewBox="0 0 20 20" fill="currentColor" width="14" height="14">
+                      <path fillRule="evenodd" d="M10 1c-4.42 0-8 1.34-8 3v12c0 1.66 3.58 3 8 3s8-1.34 8-3V4c0-1.66-3.58-3-8-3zm6 15c0 .34-2.24 1.5-6 1.5S4 16.34 4 16v-2.27C5.58 14.53 7.66 15 10 15s4.42-.47 6-1.27V16zm0-5c0 .34-2.24 1.5-6 1.5S4 11.34 4 11V8.73C5.58 9.53 7.66 10 10 10s4.42-.47 6-1.27V11zm0-5c0 .34-2.24 1.5-6 1.5S4 6.34 4 6V4c0-.34 2.24-1.5 6-1.5s6 1.16 6 1.5v2z" clipRule="evenodd" />
+                    </svg>
+                    {c.name} (.sqlite3)
+                  </a>
+                ))}
+                <a className="btn small outline nf-mega-export-btn"
+                   href={exportSqliteUrl(session.session_id)} download>
+                  All Data (.sqlite3)
                 </a>
               </div>
             </div>

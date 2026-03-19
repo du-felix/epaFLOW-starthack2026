@@ -4,6 +4,7 @@ import Pipeline from './components/Pipeline'
 import LlmInsights from './components/LlmInsights'
 import NormalizeFlag from './components/NormalizeFlag'
 import MappingView from './components/MappingView'
+import Validation from './components/Validation'
 import { healthCheck } from './api'
 
 function App() {
@@ -50,6 +51,18 @@ function App() {
 
           <div className="nav-section-label" style={{ marginTop: 16 }}>Testing</div>
           <button
+            className={`nav-btn ${activeTab === 'validation' ? 'active' : ''}`}
+            onClick={() => setActiveTab('validation')}
+          >
+            <span className="nav-icon">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5">
+                <path d="M10.5 6a7.5 7.5 0 107.5 7.5h-7.5V6z" />
+                <path d="M13.5 10.5H21A7.5 7.5 0 0013.5 3v7.5z" />
+              </svg>
+            </span>
+            <span className="nav-label">Validation</span>
+          </button>
+          <button
             className={`nav-btn ${activeTab === 'pipeline' ? 'active' : ''}`}
             onClick={() => setActiveTab('pipeline')}
           >
@@ -84,6 +97,7 @@ function App() {
       <main className="content">
         {activeTab === 'normalize' && <NormalizeFlag />}
         {activeTab === 'mapping' && <MappingView />}
+        {activeTab === 'validation' && <Validation />}
         {activeTab === 'pipeline' && <Pipeline />}
         {activeTab === 'llm' && <LlmInsights />}
       </main>
