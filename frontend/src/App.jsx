@@ -21,6 +21,9 @@ function App() {
   const [aiEnabled, setAiEnabled] = useState(() => localStorage.getItem('epaccMode') !== 'blazing')
   const [errorCount, setErrorCount] = useState(0)
   const [navConfig, setNavConfig] = useState(loadNavConfig)
+  const [importRunning, setImportRunning] = useState(false)
+  const [validationRunning, setValidationRunning] = useState(false)
+  const [pipelineRunning, setPipelineRunning] = useState(false)
 
   const handleNavConfigChange = (cfg) => {
     setNavConfig(cfg)
@@ -55,6 +58,7 @@ function App() {
           <button className={`nav-btn ${activeTab === 'import' ? 'active' : ''}`} onClick={() => setActiveTab('import')}>
             <span className="nav-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5"><path d="M3 16.5v2.25A2.25 2.25 0 005.25 21h13.5A2.25 2.25 0 0021 18.75V16.5M16.5 12L12 16.5m0 0L7.5 12m4.5 4.5V3" /></svg></span>
             <span className="nav-label">Import & Map</span>
+            {importRunning && activeTab !== 'import' && <span className="nav-running-dot" title="Processing in background…" />}
           </button>
 
           {/* Review */}
@@ -81,10 +85,12 @@ function App() {
           {show('validation') && <button className={`nav-btn ${activeTab === 'validation' ? 'active' : ''}`} onClick={() => setActiveTab('validation')}>
             <span className="nav-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5"><path d="M10.5 6a7.5 7.5 0 107.5 7.5h-7.5V6z" /><path d="M13.5 10.5H21A7.5 7.5 0 0013.5 3v7.5z" /></svg></span>
             <span className="nav-label">Validation</span>
+            {validationRunning && activeTab !== 'validation' && <span className="nav-running-dot" title="Validation running…" />}
           </button>}
           {show('pipeline') && <button className={`nav-btn ${activeTab === 'pipeline' ? 'active' : ''}`} onClick={() => setActiveTab('pipeline')}>
             <span className="nav-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5"><path d="M3.75 6A2.25 2.25 0 016 3.75h2.25A2.25 2.25 0 0110.5 6v2.25a2.25 2.25 0 01-2.25 2.25H6a2.25 2.25 0 01-2.25-2.25V6zM3.75 15.75A2.25 2.25 0 016 13.5h2.25a2.25 2.25 0 012.25 2.25V18a2.25 2.25 0 01-2.25 2.25H6A2.25 2.25 0 013.75 18v-2.25zM13.5 6a2.25 2.25 0 012.25-2.25H18A2.25 2.25 0 0120.25 6v2.25A2.25 2.25 0 0118 10.5h-2.25a2.25 2.25 0 01-2.25-2.25V6zM13.5 15.75a2.25 2.25 0 012.25-2.25H18a2.25 2.25 0 012.25 2.25V18A2.25 2.25 0 0118 20.25h-2.25A2.25 2.25 0 0113.5 18v-2.25z" /></svg></span>
             <span className="nav-label">Test Suite</span>
+            {pipelineRunning && activeTab !== 'pipeline' && <span className="nav-running-dot" title="Test running…" />}
           </button>}
 
           {/* System */}
@@ -124,11 +130,21 @@ function App() {
         </div>
       </aside>
       <main className="content">
-        {activeTab === 'import' && <ImportPipeline />}
+        <div style={activeTab !== 'import' ? { display: 'none' } : undefined}>
+          <ImportPipeline onRunningChange={setImportRunning} />
+        </div>
         {activeTab === 'normalize' && show('normalize') && <NormalizeFlag />}
         {activeTab === 'mapping' && show('mapping') && <MappingView />}
-        {activeTab === 'validation' && show('validation') && <Validation />}
-        {activeTab === 'pipeline' && show('pipeline') && <Pipeline />}
+        {show('validation') && (
+          <div style={activeTab !== 'validation' ? { display: 'none' } : undefined}>
+            <Validation onRunningChange={setValidationRunning} />
+          </div>
+        )}
+        {show('pipeline') && (
+          <div style={activeTab !== 'pipeline' ? { display: 'none' } : undefined}>
+            <Pipeline onRunningChange={setPipelineRunning} />
+          </div>
+        )}
         {activeTab === 'ai' && show('ai') && <AiIntegration />}
         {activeTab === 'analytics' && show('analytics') && <Analytics />}
         {activeTab === 'api' && show('api') && <ApiAccess />}

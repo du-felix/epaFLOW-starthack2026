@@ -37,41 +37,41 @@ export async function healthCheck() {
   return request('/health/')
 }
 
-export async function runPipeline() {
-  return request('/pipeline/', { method: 'POST' })
+export async function runPipeline(signal) {
+  return request('/pipeline/', { method: 'POST', signal })
 }
 
-export async function runVerification() {
-  return request('/verify/', { method: 'POST' })
+export async function runVerification(signal) {
+  return request('/verify/', { method: 'POST', signal })
 }
 
 export async function getStats() {
   return request('/stats/')
 }
 
-export async function runCrossValidation() {
-  return request('/cross-validate/', { method: 'POST' })
+export async function runCrossValidation(signal) {
+  return request('/cross-validate/', { method: 'POST', signal })
 }
 
-export async function runRoundtripTest() {
-  return request('/roundtrip/', { method: 'POST' })
+export async function runRoundtripTest(signal) {
+  return request('/roundtrip/', { method: 'POST', signal })
 }
 
 export async function getImportLogs() {
   return request('/import-logs/')
 }
 
-export async function runAccuracyTest() {
-  return request('/accuracy-test/', { method: 'POST' })
+export async function runAccuracyTest(signal) {
+  return request('/accuracy-test/', { method: 'POST', signal })
 }
 
-export async function runValidation() {
-  return request('/validate/', { method: 'POST' })
+export async function runValidation(signal) {
+  return request('/validate/', { method: 'POST', signal })
 }
 
-export async function runClinicHarmonization({ dryRun = false } = {}) {
+export async function runClinicHarmonization({ dryRun = false, signal } = {}) {
   const params = 'verbose=1' + (dryRun ? '&dry_run=1' : '')
-  return request(`/clinic-harmonize/?${params}`, { method: 'POST' })
+  return request(`/clinic-harmonize/?${params}`, { method: 'POST', signal })
 }
 
 export async function getLlmStatus() {
@@ -99,10 +99,10 @@ export async function runAnomalyDetection({ limit = 10 } = {}) {
 
 // ── Upload → Normalize → Flag → Edit workflow ──
 
-export async function uploadAndNormalize(files) {
+export async function uploadAndNormalize(files, signal) {
   const form = new FormData()
   files.forEach(f => form.append('files', f))
-  const res = await fetch(`${API_URL}/upload-normalize/`, { method: 'POST', body: form })
+  const res = await fetch(`${API_URL}/upload-normalize/`, { method: 'POST', body: form, signal })
   if (!res.ok) {
     const err = await res.json().catch(() => ({ error: res.statusText }))
     throw new Error(err.error || err.detail || res.statusText)
@@ -158,11 +158,12 @@ export async function getAvailableFields(tableName) {
   return request(`/fields/${tableName}/`)
 }
 
-export async function saveToDb({ sessionId, cleanOnly = true }) {
+export async function saveToDb({ sessionId, cleanOnly = true, signal }) {
   return request('/save-to-db/', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ session_id: sessionId, clean_only: cleanOnly }),
+    signal,
   })
 }
 
