@@ -9,6 +9,8 @@ import Validation from './components/Validation'
 import ImportPipeline from './components/ImportPipeline'
 import ApiAccess from './components/ApiAccess'
 import Settings from './components/Settings'
+import DbViewer from './components/DbViewer'
+import ErrorLogViewer from './components/ErrorLogViewer'
 import { healthCheck } from './api'
 
 function App() {
@@ -16,6 +18,7 @@ function App() {
   const [activeTab, setActiveTab] = useState('import')
   const [showSettings, setShowSettings] = useState(false)
   const [aiEnabled, setAiEnabled] = useState(() => localStorage.getItem('epaccMode') !== 'blazing')
+  const [errorCount, setErrorCount] = useState(0)
 
   const toggleAi = (val) => {
     setAiEnabled(val)
@@ -69,6 +72,18 @@ function App() {
               </svg>
             </span>
             <span className="nav-label">Column Mapping</span>
+          </button>
+
+          <button
+            className={`nav-btn ${activeTab === 'db' ? 'active' : ''}`}
+            onClick={() => setActiveTab('db')}
+          >
+            <span className="nav-icon">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5">
+                <path d="M20.25 6.375c0 2.278-3.694 4.125-8.25 4.125S3.75 8.653 3.75 6.375m16.5 0c0-2.278-3.694-4.125-8.25-4.125S3.75 4.097 3.75 6.375m16.5 0v11.25c0 2.278-3.694 4.125-8.25 4.125s-8.25-1.847-8.25-4.125V6.375m16.5 5.625c0 2.278-3.694 4.125-8.25 4.125s-8.25-1.847-8.25-4.125" />
+              </svg>
+            </span>
+            <span className="nav-label">Database</span>
           </button>
 
           <div className="nav-section-label" style={{ marginTop: 16 }}>Testing</div>
@@ -129,6 +144,20 @@ function App() {
             </span>
             <span className="nav-label">API Access</span>
           </button>
+          <button
+            className={`nav-btn ${activeTab === 'errors' ? 'active' : ''}`}
+            onClick={() => setActiveTab('errors')}
+          >
+            <span className="nav-icon">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5">
+                <path d="M12 9v3.75m-9.303 3.376c-.866 1.5.217 3.374 1.948 3.374h14.71c1.73 0 2.813-1.874 1.948-3.374L13.949 3.378c-.866-1.5-3.032-1.5-3.898 0L2.697 16.126zM12 15.75h.007v.008H12v-.008z" />
+              </svg>
+            </span>
+            <span className="nav-label">
+              Error Log
+              {errorCount > 0 && <span className="nav-error-badge">{errorCount > 99 ? '99+' : errorCount}</span>}
+            </span>
+          </button>
         </nav>
         <div className="sidebar-bottom">
           <div className="backend-status">
@@ -157,6 +186,8 @@ function App() {
         {activeTab === 'llm' && aiEnabled && <LlmInsights />}
         {activeTab === 'analytics' && <Analytics />}
         {activeTab === 'api' && <ApiAccess />}
+        {activeTab === 'db' && <DbViewer />}
+        {activeTab === 'errors' && <ErrorLogViewer onCountChange={setErrorCount} />}
         {activeTab === 'llm' && !aiEnabled && (
           <div className="page">
             <div className="page-top">

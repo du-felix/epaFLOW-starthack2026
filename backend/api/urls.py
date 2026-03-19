@@ -36,4 +36,8 @@ urlpatterns = [
     path('keys/', views.api_keys_view),
     path('data/', views.api_catalog_view),
     path('data/<str:table_name>/', views.api_data_view),
+    path('db/<str:table_name>/', views.db_table_view),
+    path('db/<str:table_name>/<int:pk>/', views.db_row_update),
+    path('db-delete/<str:table_name>/<int:pk>/', views.db_row_delete),
+    path('error-log/', views.error_log_view),
 ]

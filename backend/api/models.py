@@ -524,6 +524,20 @@ class ApiKey(models.Model):
         ordering = ['-created_at']
 
 
+class ErrorLog(models.Model):
+    """Persistent log of frontend and backend errors across sessions."""
+    source = models.CharField(max_length=20, default='frontend')  # 'frontend' | 'backend'
+    level = models.CharField(max_length=10, default='error')       # 'error' | 'warning'
+    message = models.TextField()
+    detail = models.JSONField(default=dict, blank=True)
+    path = models.CharField(max_length=512, blank=True, default='')
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        db_table = 'error_log'
+        ordering = ['-created_at']
+
+
 class DataImportJob(models.Model):
     """Tracks file upload and ingestion jobs."""
     STATUS_CHOICES = [

@@ -12,7 +12,7 @@ from rest_framework.response import Response
 
 from .models import (
     ApiKey,
-    CaseData, ImportAcData, ImportDevice1HzMotionData,
+    CaseData, ErrorLog, ImportAcData, ImportDevice1HzMotionData,
     ImportDeviceMotionData, ImportIcd10Data, ImportLabsData,
     ImportLog, ImportMedicationInpatientData, ImportNursingDailyReportsData,
 )
@@ -707,3 +707,119 @@ def api_catalog_view(request):
         'formats': ['json', 'csv'],
         'pagination': '?limit=1000&offset=0 (max 10 000)',
     })
+
+
+# ── DB Viewer ────────────────────────────────────────────────────────────────
+
+@api_view(['GET'])
+def db_table_view(request, table_name):
+    """GET /api/db/<table>/ — paginated, sortable, searchable table rows."""
+    Model = TABLE_MODEL_MAP.get(table_name)
+    if not Model:
+        return Response({'error': f'Unknown table: {table_name}'}, status=404)
+
+    qs = Model.objects.all()
+
+    # Search across text fields
+    search = request.GET.get('search', '').strip()
+    if search:
+        from django.db.models import Q
+        text_fields = [
+            f.name for f in Model._meta.get_fields()
+            if hasattr(f, 'get_internal_type') and f.get_internal_type() in ('CharField', 'TextField')
+        ]
+        if text_fields:
+            q = Q()
+            for f in text_fields[:8]:
+                q |= Q(**{f'{f}__icontains': search})
+            qs = qs.filter(q)
+
+    total = qs.count()
+
+    # Sort
+    sort = request.GET.get('sort', 'id')
+    direction = request.GET.get('dir', 'asc')
+    order = f'-{sort}' if direction == 'desc' else sort
+    try:
+        qs = qs.order_by(order)
+    except Exception:
+        qs = qs.order_by('id')
+
+    # Paginate
+    try:
+        limit = min(int(request.GET.get('limit', 50)), 500)
+        offset = int(request.GET.get('offset', 0))
+    except ValueError:
+        limit, offset = 50, 0
+
+    rows = list(qs.values()[offset: offset + limit])
+    return Response({'rows': rows, 'total': total, 'limit': limit, 'offset': offset})
+
+
+@api_view(['PATCH'])
+def db_row_update(request, table_name, pk):
+    """PATCH /api/db/<table>/<pk>/ — update fields of a single row."""
+    Model = TABLE_MODEL_MAP.get(table_name)
+    if not Model:
+        return Response({'error': 'Unknown table'}, status=404)
+    try:
+        obj = Model.objects.get(pk=pk)
+    except Model.DoesNotExist:
+        return Response({'error': 'Row not found'}, status=404)
+
+    data = json.loads(request.body or b'{}')
+    update_fields = []
+    for field, value in data.items():
+        if field == 'id':
+            continue
+        if hasattr(obj, field):
+            setattr(obj, field, value if value != '' else None)
+            update_fields.append(field)
+    if update_fields:
+        obj.save(update_fields=update_fields)
+    return Response({'ok': True, 'id': obj.pk})
+
+
+@api_view(['DELETE'])
+def db_row_delete(request, table_name, pk):
+    """DELETE /api/db/<table>/<pk>/ — delete a single row."""
+    Model = TABLE_MODEL_MAP.get(table_name)
+    if not Model:
+        return Response({'error': 'Unknown table'}, status=404)
+    try:
+        Model.objects.filter(pk=pk).delete()
+    except Exception as e:
+        return Response({'error': str(e)}, status=400)
+    return Response({'ok': True})
+
+
+# ── Error Log ─────────────────────────────────────────────────────────────────
+
+@api_view(['GET', 'POST', 'DELETE'])
+def error_log_view(request):
+    if request.method == 'POST':
+        body = json.loads(request.body or b'{}')
+        ErrorLog.objects.create(
+            source=body.get('source', 'frontend'),
+            level=body.get('level', 'error'),
+            message=body.get('message', '')[:2000],
+            detail=body.get('detail', {}),
+            path=body.get('path', ''),
+        )
+        return Response({'ok': True})
+
+    if request.method == 'DELETE':
+        ErrorLog.objects.all().delete()
+        return Response({'ok': True})
+
+    # GET
+    try:
+        limit = min(int(request.GET.get('limit', 200)), 500)
+    except ValueError:
+        limit = 200
+    source_filter = request.GET.get('source', '')
+    qs = ErrorLog.objects.all()
+    if source_filter:
+        qs = qs.filter(source=source_filter)
+    entries = list(qs[:limit].values())
+    return Response({'errors': entries, 'total': ErrorLog.objects.count()})
