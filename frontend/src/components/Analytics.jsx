@@ -1,5 +1,5 @@
 import { useState, useEffect, useMemo } from 'react'
-import { getImportLogs, getDbStats } from '../api'
+import { getImportLogs, getDbStats, getClinics } from '../api'
 
 const RUN_TYPE_COLORS = {
   'Error Pipeline': '#2563eb',
@@ -30,6 +30,7 @@ const STATUS_LABELS = {
 export default function Analytics() {
   const [data, setData] = useState(null)
   const [dbStats, setDbStats] = useState(null)
+  const [clinics, setClinics] = useState([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
   const [expanded, setExpanded] = useState(null)
@@ -46,9 +47,10 @@ export default function Analytics() {
     setLoading(true)
     setError('')
     try {
-      const [logsRes, statsRes] = await Promise.all([getImportLogs(), getDbStats()])
+      const [logsRes, statsRes, clinicsRes] = await Promise.all([getImportLogs(), getDbStats(), getClinics()])
       setData(logsRes)
       setDbStats(statsRes)
+      setClinics(clinicsRes.clinics || [])
     } catch (e) {
       setError(e.message)
     }
@@ -222,6 +224,56 @@ export default function Analytics() {
             </div>
           </div>
 
+          {/* ── Clinic Breakdown ── */}
+          {clinics.length > 0 && (
+            <div className="chart-card" style={{ marginTop: 20 }}>
+              <h3 style={{ marginBottom: 12 }}>Clinic Breakdown</h3>
+              <div style={{ overflowX: 'auto' }}>
+                <table className="tbl compact" style={{ width: '100%' }}>
+                  <thead>
+                    <tr>
+                      <th>Key</th>
+                      <th>Name</th>
+                      <th>Total Rows</th>
+                      <th>Clean</th>
+                      <th>Corrupted</th>
+                      <th>Clean Rate</th>
+                      <th>Files</th>
+                      <th>Last Seen</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {clinics.map(c => {
+                      const tot = c.total_rows || 0
+                      const pct = tot > 0 ? ((c.clean_rows / tot) * 100).toFixed(1) : null
+                      return (
+                        <tr key={c.id}>
+                          <td><code>{c.clinic_key || '—'}</code></td>
+                          <td><strong>{c.name}</strong></td>
+                          <td>{tot.toLocaleString()}</td>
+                          <td className="ok">{(c.clean_rows || 0).toLocaleString()}</td>
+                          <td className={c.corrupted_rows > 0 ? 'warn' : ''}>{(c.corrupted_rows || 0).toLocaleString()}</td>
+                          <td>
+                            {pct !== null ? (
+                              <div className="mini-bar-wrap">
+                                <div className="mini-bar-track">
+                                  <div className="mini-bar" style={{ width: `${pct}%`, background: pct >= 99 ? 'var(--green)' : pct >= 80 ? 'var(--yellow)' : 'var(--red)' }} />
+                                </div>
+                                <span>{pct}%</span>
+                              </div>
+                            ) : '—'}
+                          </td>
+                          <td>{c.files_imported || 0}</td>
+                          <td style={{ fontSize: 11, color: 'var(--text3)' }}>{c.last_seen ? new Date(c.last_seen).toLocaleDateString() : '—'}</td>
+                        </tr>
+                      )
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+
           {/* ── Filters ── */}
           <div className="nf-toolbar" style={{ marginTop: 24 }}>
             <h2 style={{ margin: 0, fontSize: 16 }}>Import History</h2>
@@ -362,7 +414,9 @@ export default function Analytics() {
                                       <td className={t.failed > 0 ? 'warn' : ''}>{t.failed || 0}</td>
                                       <td>
                                         <div className="mini-bar-wrap">
-                                          <div className="mini-bar" style={{ width: `${tPct}%`, background: tPct >= 99 ? 'var(--green)' : tPct >= 80 ? 'var(--yellow)' : 'var(--red)' }} />
+                                          <div className="mini-bar-track">
+                                            <div className="mini-bar" style={{ width: `${tPct}%`, background: tPct >= 99 ? 'var(--green)' : tPct >= 80 ? 'var(--yellow)' : 'var(--red)' }} />
+                                          </div>
                                           <span>{tPct}%</span>
                                         </div>
                                       </td>
@@ -468,10 +522,9 @@ function RingChart({ clean, corrupted }) {
           style={{ transition: 'stroke-dasharray 0.6s ease' }}
         />
       )}
-      <text x="60" y="55" textAnchor="middle" dominantBaseline="central" className="ring-pct">
+      <text x="60" y="60" textAnchor="middle" dominantBaseline="central" className="ring-pct">
         {pct.toFixed(0)}%
       </text>
-      <text x="60" y="72" textAnchor="middle" className="ring-sub">clean</text>
     </svg>
   )
 }

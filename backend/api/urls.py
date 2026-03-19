@@ -32,4 +32,13 @@ urlpatterns = [
     path('fields/<str:table_name>/', views.available_fields_view),
     path('save-to-db/', views.save_to_db_view),
     path('export-sqlite/<str:session_id>/', views.export_sqlite_view),
+    # API key management + external data access
+    path('keys/', views.api_keys_view),
+    path('data/', views.api_catalog_view),
+    path('data/<str:table_name>/', views.api_data_view),
+    path('db/<str:table_name>/', views.db_table_view),
+    path('db/<str:table_name>/<int:pk>/', views.db_row_update),
+    path('db-delete/<str:table_name>/<int:pk>/', views.db_row_delete),
+    path('error-log/', views.error_log_view),
+    path('clinics/', views.clinics_view),
 ]

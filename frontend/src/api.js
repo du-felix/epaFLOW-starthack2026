@@ -1,10 +1,34 @@
 const API_URL = 'http://localhost:8000/api'
 
+async function _logError(message, detail = {}, path = '') {
+  try {
+    await fetch(`${API_URL}/error-log/`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ source: 'frontend', level: 'error', message, detail, path }),
+    })
+  } catch {} // never throw from logger
+}
+
+// Capture unhandled JS errors globally
+if (typeof window !== 'undefined') {
+  window.addEventListener('error', e => {
+    _logError(e.message, { filename: e.filename, lineno: e.lineno, colno: e.colno }, e.filename || '')
+  })
+  window.addEventListener('unhandledrejection', e => {
+    _logError(String(e.reason), {}, '')
+  })
+}
+
 async function request(path, options = {}) {
   const res = await fetch(`${API_URL}${path}`, options)
   if (!res.ok) {
     const err = await res.json().catch(() => ({ error: res.statusText }))
-    throw new Error(err.error || err.detail || res.statusText)
+    const message = err.error || err.detail || res.statusText
+    if (path !== '/error-log/') {
+      _logError(message, { status: res.status, endpoint: path }, path)
+    }
+    throw new Error(message)
   }
   return res.json()
 }
@@ -151,4 +175,39 @@ export function exportSqliteUrl(sessionId, clinicName = null) {
     return `${API_URL}/export-sqlite/${sessionId}/${encodeURIComponent(clinicName)}/`
   }
   return `${API_URL}/export-sqlite/${sessionId}/`
+}
+
+export async function listApiKeys() {
+  return request('/keys/')
+}
+
+export async function generateApiKey(label = '') {
+  return request('/keys/', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ label }),
+  })
+}
+
+export function dataEndpointUrl(tableName, apiKey, format = 'json') {
+  return `${API_URL}/data/${tableName}/?api_key=${apiKey}&format=${format}`
+}
+
+// ── Clinics ──
+export async function getClinics() {
+  return request('/clinics/')
+}
+
+// ── Error Log ──
+export async function getErrorLog({ source = '' } = {}) {
+  const params = source ? `?source=${source}` : ''
+  return request(`/error-log/${params}`)
+}
+
+export async function clearErrorLog() {
+  return request('/error-log/', { method: 'DELETE' })
+}
+
+export async function logError(message, detail = {}, path = '') {
+  return _logError(message, detail, path)
 }

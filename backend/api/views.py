@@ -1,13 +1,18 @@
+import csv
+import io
+import json
+import secrets
 import time
 
-from django.http import HttpResponse
+from django.http import HttpResponse, JsonResponse
 from django.utils import timezone
 from rest_framework.decorators import api_view, parser_classes
 from rest_framework.parsers import MultiPartParser
 from rest_framework.response import Response
 
 from .models import (
-    CaseData, ImportAcData, ImportDevice1HzMotionData,
+    ApiKey, CaseClinicMap, Clinic,
+    CaseData, ErrorLog, ImportAcData, ImportDevice1HzMotionData,
     ImportDeviceMotionData, ImportIcd10Data, ImportLabsData,
     ImportLog, ImportMedicationInpatientData, ImportNursingDailyReportsData,
 )
@@ -628,3 +633,223 @@ def save_to_db_view(request):
     )
 
     return Response(result)
+
+
+# ── API Key management ──────────────────────────────────────────────────────
+
+def _auth_api_key(request):
+    """Return True if request carries a valid API key."""
+    key = request.GET.get('api_key') or request.headers.get('Authorization', '').removeprefix('Bearer ').strip()
+    return bool(key and ApiKey.objects.filter(key=key).exists())
+
+
+@api_view(['GET', 'POST'])
+def api_keys_view(request):
+    if request.method == 'POST':
+        body = json.loads(request.body or b'{}')
+        label = body.get('label', '')
+        key = secrets.token_urlsafe(32)
+        obj = ApiKey.objects.create(key=key, label=label)
+        return Response({'id': obj.id, 'key': key, 'label': obj.label, 'created_at': obj.created_at.isoformat()})
+    # GET — list all keys (masked)
+    keys = [
+        {'id': k.id, 'label': k.label, 'key_preview': f'...{k.key[-8:]}', 'created_at': k.created_at.isoformat()}
+        for k in ApiKey.objects.all()
+    ]
+    return Response({'keys': keys})
+
+
+@api_view(['GET'])
+def api_data_view(request, table_name):
+    if not _auth_api_key(request):
+        return Response({'error': 'Invalid or missing API key'}, status=401)
+
+    Model = TABLE_MODEL_MAP.get(table_name)
+    if not Model:
+        return Response({'error': f'Unknown table: {table_name}. Valid: {list(TABLE_MODEL_MAP)}'}, status=404)
+
+    try:
+        limit = min(int(request.GET.get('limit', 1000)), 10000)
+        offset = int(request.GET.get('offset', 0))
+    except ValueError:
+        return Response({'error': 'limit/offset must be integers'}, status=400)
+
+    qs = list(Model.objects.all()[offset: offset + limit].values())
+    total = Model.objects.count()
+
+    fmt = request.GET.get('format', 'json')
+    if fmt == 'csv':
+        buf = io.StringIO()
+        if qs:
+            writer = csv.DictWriter(buf, fieldnames=qs[0].keys())
+            writer.writeheader()
+            writer.writerows(qs)
+        resp = HttpResponse(buf.getvalue(), content_type='text/csv')
+        resp['Content-Disposition'] = f'attachment; filename="{table_name}.csv"'
+        return resp
+
+    return Response({'table': table_name, 'total': total, 'offset': offset, 'count': len(qs), 'rows': qs})
+
+
+@api_view(['GET'])
+def api_catalog_view(request):
+    """GET /api/data/ — list all tables with row counts. No auth required (discovery)."""
+    tables = {}
+    for name, Model in TABLE_MODEL_MAP.items():
+        tables[name] = {
+            'label': TABLE_LABELS.get(name, name),
+            'rows': Model.objects.count(),
+            'endpoint': f'/api/data/{name}/',
+        }
+    return Response({
+        'tables': tables,
+        'usage': 'Pass ?api_key=KEY or Authorization: Bearer KEY header',
+        'formats': ['json', 'csv'],
+        'pagination': '?limit=1000&offset=0 (max 10 000)',
+    })
+
+
+# ── DB Viewer ────────────────────────────────────────────────────────────────
+
+@api_view(['GET'])
+def db_table_view(request, table_name):
+    """GET /api/db/<table>/ — paginated, sortable, searchable table rows."""
+    Model = TABLE_MODEL_MAP.get(table_name)
+    if not Model:
+        return Response({'error': f'Unknown table: {table_name}'}, status=404)
+
+    qs = Model.objects.all()
+
+    # Clinic filter via CaseClinicMap (works for any table that has case_id)
+    clinic = request.GET.get('clinic', '').strip()
+    if clinic:
+        fields = {f.name for f in Model._meta.get_fields()}
+        if 'case_id' in fields:
+            clinic_case_ids = CaseClinicMap.objects.filter(
+                clinic_name=clinic
+            ).values_list('case_id', flat=True)
+            qs = qs.filter(case_id__in=clinic_case_ids)
+
+    # Search across text fields
+    search = request.GET.get('search', '').strip()
+    if search:
+        from django.db.models import Q
+        text_fields = [
+            f.name for f in Model._meta.get_fields()
+            if hasattr(f, 'get_internal_type') and f.get_internal_type() in ('CharField', 'TextField')
+        ]
+        if text_fields:
+            q = Q()
+            for f in text_fields[:8]:
+                q |= Q(**{f'{f}__icontains': search})
+            qs = qs.filter(q)
+
+    total = qs.count()
+
+    # Sort
+    sort = request.GET.get('sort', 'id')
+    direction = request.GET.get('dir', 'asc')
+    order = f'-{sort}' if direction == 'desc' else sort
+    try:
+        qs = qs.order_by(order)
+    except Exception:
+        qs = qs.order_by('id')
+
+    # Paginate
+    try:
+        limit = min(int(request.GET.get('limit', 50)), 500)
+        offset = int(request.GET.get('offset', 0))
+    except ValueError:
+        limit, offset = 50, 0
+
+    rows = list(qs.values()[offset: offset + limit])
+    return Response({'rows': rows, 'total': total, 'limit': limit, 'offset': offset})
+
+
+@api_view(['PATCH'])
+def db_row_update(request, table_name, pk):
+    """PATCH /api/db/<table>/<pk>/ — update fields of a single row."""
+    Model = TABLE_MODEL_MAP.get(table_name)
+    if not Model:
+        return Response({'error': 'Unknown table'}, status=404)
+    try:
+        obj = Model.objects.get(pk=pk)
+    except Model.DoesNotExist:
+        return Response({'error': 'Row not found'}, status=404)
+
+    try:
+        update_fields = []
+        for field, value in request.data.items():
+            if field == 'id':
+                continue
+            try:
+                Model._meta.get_field(field)
+            except Exception:
+                continue
+            setattr(obj, field, value if value not in ('', None) else None)
+            update_fields.append(field)
+        if update_fields:
+            obj.save(update_fields=update_fields)
+        return Response({'ok': True, 'id': obj.pk})
+    except Exception as e:
+        return Response({'error': str(e)}, status=400)
+
+
+@api_view(['DELETE'])
+def db_row_delete(request, table_name, pk):
+    """DELETE /api/db/<table>/<pk>/ — delete a single row."""
+    Model = TABLE_MODEL_MAP.get(table_name)
+    if not Model:
+        return Response({'error': 'Unknown table'}, status=404)
+    try:
+        Model.objects.filter(pk=pk).delete()
+    except Exception as e:
+        return Response({'error': str(e)}, status=400)
+    return Response({'ok': True})
+
+
+# ── Clinics ──────────────────────────────────────────────────────────────────
+
+@api_view(['GET'])
+def clinics_view(request):
+    """GET /api/clinics/ — list all clinics with stats."""
+    clinics = list(Clinic.objects.values(
+        'id', 'name', 'clinic_key', 'first_seen', 'last_seen',
+        'total_rows', 'clean_rows', 'corrupted_rows', 'files_imported',
+    ))
+    for c in clinics:
+        c['first_seen'] = c['first_seen'].isoformat() if c['first_seen'] else None
+        c['last_seen'] = c['last_seen'].isoformat() if c['last_seen'] else None
+    return Response({'clinics': clinics})
+
+
+# ── Error Log ─────────────────────────────────────────────────────────────────
+
+@api_view(['GET', 'POST', 'DELETE'])
+def error_log_view(request):
+    if request.method == 'POST':
+        body = json.loads(request.body or b'{}')
+        ErrorLog.objects.create(
+            source=body.get('source', 'frontend'),
+            level=body.get('level', 'error'),
+            message=body.get('message', '')[:2000],
+            detail=body.get('detail', {}),
+            path=body.get('path', ''),
+        )
+        return Response({'ok': True})
+
+    if request.method == 'DELETE':
+        ErrorLog.objects.all().delete()
+        return Response({'ok': True})
+
+    # GET
+    try:
+        limit = min(int(request.GET.get('limit', 200)), 500)
+    except ValueError:
+        limit = 200
+    source_filter = request.GET.get('source', '')
+    qs = ErrorLog.objects.all()
+    if source_filter:
+        qs = qs.filter(source=source_filter)
+    entries = list(qs[:limit].values())
+    return Response({'errors': entries, 'total': ErrorLog.objects.count()})

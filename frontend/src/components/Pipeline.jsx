@@ -406,10 +406,12 @@ export default function Pipeline() {
                                     <td className={f.wrong > 0 ? 'txt-red' : ''}>{f.wrong}</td>
                                     <td>
                                       <div className="mini-bar-wrap">
-                                        <div className="mini-bar" style={{
-                                          width: `${f.accuracy}%`,
-                                          background: f.accuracy >= 99 ? 'var(--green)' : f.accuracy >= 90 ? 'var(--yellow)' : 'var(--red)',
-                                        }} />
+                                        <div className="mini-bar-track">
+                                          <div className="mini-bar" style={{
+                                            width: `${f.accuracy}%`,
+                                            background: f.accuracy >= 99 ? 'var(--green)' : f.accuracy >= 90 ? 'var(--yellow)' : 'var(--red)',
+                                          }} />
+                                        </div>
                                         <span>{f.accuracy}%</span>
                                       </div>
                                     </td>
@@ -809,10 +811,12 @@ export default function Pipeline() {
                                                   <td style={{ fontWeight: 600, fontVariantNumeric: 'tabular-nums' }}>{score.toFixed(2)}</td>
                                                   <td>
                                                     <div className="mini-bar-wrap">
-                                                      <div className="mini-bar" style={{
-                                                        width: `${score * 100}%`,
-                                                        background: score >= 0.9 ? 'var(--green)' : score >= 0.7 ? 'var(--yellow)' : 'var(--red)',
-                                                      }} />
+                                                      <div className="mini-bar-track">
+                                                        <div className="mini-bar" style={{
+                                                          width: `${score * 100}%`,
+                                                          background: score >= 0.9 ? 'var(--green)' : score >= 0.7 ? 'var(--yellow)' : 'var(--red)',
+                                                        }} />
+                                                      </div>
                                                     </div>
                                                   </td>
                                                 </tr>
