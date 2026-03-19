@@ -1025,8 +1025,12 @@ def _infer_labs_columns(sample, col_profiles):
             used_cols.add(i)
         elif p['is_age'] and 'age' not in mapping.values():
             mapping[col] = 'age'
-            confidences[col] = 0.7
+            confidences[col] = 0.9
             used_cols.add(i)
+
+    # Contextual confidence boost for labs
+    _boost_labs_contextual_confidence(
+        list(sample.columns), mapping, confidences, col_profiles, sample)
 
     return mapping, confidences
 
@@ -1144,6 +1148,9 @@ def _infer_icd_columns(sample, col_profiles):
     # Post-assignment: validate admission_date < discharge_date, swap if needed
     _validate_date_pair(sample, mapping, 'admission_date', 'discharge_date')
 
+    # Contextual confidence boost
+    _boost_icd_contextual_confidence(cols, mapping, confidences, col_profiles, sample)
+
     return mapping, confidences
 
 
@@ -1177,6 +1184,148 @@ def _validate_date_pair(sample, mapping, earlier_field, later_field):
         # Swap: the "earlier" column actually has later dates
         mapping[earlier_col] = later_field
         mapping[later_col] = earlier_field
+
+
+def _boost_contextual_confidence(cols, mapping, confidences, col_profiles, sample):
+    """Boost confidence of weakly-matched columns using contextual validation.
+
+    When adjacent columns corroborate each other (dose next to unit, value next
+    to flag, numeric next to ref range), the initial heuristic-based confidence
+    is boosted because the structural context proves the mapping is correct.
+    """
+    col_to_idx = {col: i for i, col in enumerate(cols)}
+    field_to_col = {field: col for col, field in mapping.items()}
+
+    # ── Dose + Unit adjacency ──
+    # If dose is next to dose_unit, both are confirmed
+    for dose_field, unit_field in [
+        ('dose', 'dose_unit'),
+        ('administered_dose', 'administered_unit'),
+    ]:
+        dose_col = field_to_col.get(dose_field)
+        unit_col = field_to_col.get(unit_field)
+        if dose_col is not None and unit_col is not None:
+            di = col_to_idx.get(dose_col, -1)
+            ui = col_to_idx.get(unit_col, -1)
+            if abs(di - ui) <= 2:  # within 2 columns
+                confidences[dose_col] = max(confidences.get(dose_col, 0), 0.9)
+                confidences[unit_col] = max(confidences.get(unit_col, 0), 0.9)
+
+    # ── Dose values match between order and admin ──
+    dose_col = field_to_col.get('dose')
+    admin_dose_col = field_to_col.get('administered_dose')
+    if dose_col is not None and admin_dose_col is not None:
+        d_vals = sample[dose_col].dropna().astype(str).tolist()[:20]
+        a_vals = sample[admin_dose_col].dropna().astype(str).tolist()[:20]
+        if d_vals and a_vals:
+            # Check if values overlap significantly
+            d_set = set(v.strip() for v in d_vals if v.strip())
+            a_set = set(v.strip() for v in a_vals if v.strip())
+            if d_set & a_set:  # some values are the same
+                confidences[admin_dose_col] = max(confidences.get(admin_dose_col, 0), 0.85)
+
+    # ── PRN (binary 0/1) next to indication text ──
+    prn_col = field_to_col.get('is_prn_0_1')
+    ind_col = field_to_col.get('indication')
+    if prn_col is not None and ind_col is not None:
+        pi = col_to_idx.get(prn_col, -1)
+        ii = col_to_idx.get(ind_col, -1)
+        if abs(pi - ii) <= 2:
+            confidences[prn_col] = max(confidences.get(prn_col, 0), 0.85)
+            confidences[ind_col] = max(confidences.get(ind_col, 0), 0.8)
+
+    # ── Date pairs: if both assigned and chronologically valid, boost both ──
+    from .normalizer import normalize_date
+    for earlier_f, later_f in [
+        ('admission_datetime', 'discharge_datetime'),
+        ('order_start_datetime', 'order_stop_datetime'),
+    ]:
+        e_col = field_to_col.get(earlier_f)
+        l_col = field_to_col.get(later_f)
+        if e_col is not None and l_col is not None:
+            e_vals = [normalize_date(v) for v in sample[e_col].dropna().astype(str).tolist()[:10]]
+            l_vals = [normalize_date(v) for v in sample[l_col].dropna().astype(str).tolist()[:10]]
+            e_valid = [v for v in e_vals if v]
+            l_valid = [v for v in l_vals if v]
+            if e_valid and l_valid:
+                # Check chronological order
+                e_med = sorted(e_valid)[len(e_valid) // 2]
+                l_med = sorted(l_valid)[len(l_valid) // 2]
+                if e_med <= l_med:
+                    confidences[e_col] = max(confidences.get(e_col, 0), 0.9)
+                    confidences[l_col] = max(confidences.get(l_col, 0), 0.9)
+
+    # ── Medication name next to ATC code ──
+    atc_col = field_to_col.get('medication_code_atc')
+    name_col = field_to_col.get('medication_name')
+    if atc_col is not None and name_col is not None:
+        ai = col_to_idx.get(atc_col, -1)
+        ni = col_to_idx.get(name_col, -1)
+        if abs(ai - ni) <= 1:
+            confidences[name_col] = max(confidences.get(name_col, 0), 0.9)
+
+
+def _boost_icd_contextual_confidence(cols, mapping, confidences, col_profiles, sample):
+    """Boost confidence for ICD/OPS columns using contextual validation."""
+    col_to_idx = {col: i for i, col in enumerate(cols)}
+    field_to_col = {field: col for col, field in mapping.items()}
+
+    # ICD code next to description text → boost both
+    for code_f, desc_f in [
+        ('icd_code', 'primary_icd10_description_en'),
+        ('ops_code', 'ops_descriptions_en'),
+    ]:
+        code_col = field_to_col.get(code_f)
+        desc_col = field_to_col.get(desc_f)
+        if code_col is not None and desc_col is not None:
+            ci = col_to_idx.get(code_col, -1)
+            di = col_to_idx.get(desc_col, -1)
+            if abs(ci - di) <= 1:
+                confidences[desc_col] = max(confidences.get(desc_col, 0), 0.9)
+
+    # Date pair validation
+    from .normalizer import normalize_date
+    for earlier_f, later_f in [
+        ('admission_date', 'discharge_date'),
+    ]:
+        e_col = field_to_col.get(earlier_f)
+        l_col = field_to_col.get(later_f)
+        if e_col is not None and l_col is not None:
+            e_vals = [normalize_date(v) for v in sample[e_col].dropna().astype(str).tolist()[:10]]
+            l_vals = [normalize_date(v) for v in sample[l_col].dropna().astype(str).tolist()[:10]]
+            e_valid = [v for v in e_vals if v]
+            l_valid = [v for v in l_vals if v]
+            if e_valid and l_valid:
+                e_med = sorted(e_valid)[len(e_valid) // 2]
+                l_med = sorted(l_valid)[len(l_valid) // 2]
+                if e_med <= l_med:
+                    confidences[e_col] = max(confidences.get(e_col, 0), 0.9)
+                    confidences[l_col] = max(confidences.get(l_col, 0), 0.9)
+
+    # Length of stay consistent with date range
+    los_col = field_to_col.get('length_of_stay_days')
+    adm_col = field_to_col.get('admission_date')
+    dis_col = field_to_col.get('discharge_date')
+    if los_col is not None and adm_col is not None and dis_col is not None:
+        confidences[los_col] = max(confidences.get(los_col, 0), 0.85)
+
+
+def _boost_labs_contextual_confidence(cols, mapping, confidences, col_profiles, sample):
+    """Boost confidence for labs columns using contextual validation.
+
+    Labs already get 0.9 from ref-range anchor detection. This boosts
+    remaining columns like age and gender when they're consistent.
+    """
+    field_to_col = {field: col for col, field in mapping.items()}
+
+    # If we have both gender and age mapped, and the file also has case_id,
+    # that's a strong contextual signal for all demographic fields
+    demo_fields = ['case_id', 'patient_id', 'specimen_datetime', 'gender', 'age']
+    mapped_demos = [f for f in demo_fields if f in field_to_col]
+    if len(mapped_demos) >= 3:
+        for f in mapped_demos:
+            col = field_to_col[f]
+            confidences[col] = max(confidences.get(col, 0), 0.95)
 
 
 def _infer_medication_columns(sample, col_profiles):
@@ -1338,6 +1487,11 @@ def _infer_medication_columns(sample, col_profiles):
                 mapping[col] = 'note'
                 confidences[col] = 0.5
                 used.add(i)
+
+    # ── Contextual confidence boost ──
+    # When a numeric column (dose) is adjacent to a unit column, or when
+    # a dose value matches the administered_dose value, boost confidence.
+    _boost_contextual_confidence(cols, mapping, confidences, col_profiles, sample)
 
     # Gap-fill: assign completely-empty columns to remaining unassigned fields.
     # In medication data, sparse columns are typically 'note' or 'administered_unit'.

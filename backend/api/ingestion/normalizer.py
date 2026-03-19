@@ -290,6 +290,18 @@ def normalize_row(row, mapping, table_config):
             val = strip_special(raw) if raw is not None else None
             result[model_field] = val
 
+    # Derive case_id from encounter_id if not directly mapped
+    # ENC-0080 → 80, ORD-ENC-0080-01 → 80
+    if 'case_id' not in result or result['case_id'] is None:
+        enc = result.get('encounter_id') or result.get('order_id', '')
+        if enc:
+            m = re.search(r'ENC[-_]?(\d+)', str(enc), re.IGNORECASE)
+            if m:
+                try:
+                    result['case_id'] = int(m.group(1).lstrip('0') or '0')
+                except (ValueError, TypeError):
+                    pass
+
     # Check mandatory key
     key_val = result.get(key_field)
     if key_val is None or (isinstance(key_val, str) and key_val.strip() == ''):

@@ -1395,3 +1395,177 @@ def _validate_medical_sanity():
     })
 
     return {'checks': checks}
+
+
+# ---------------------------------------------------------------------------
+# Accuracy Test: error pipeline → compare against clean ground truth
+# ---------------------------------------------------------------------------
+
+def run_accuracy_test():
+    """Full end-to-end accuracy test:
+    1. Clear all tables
+    2. Run full error pipeline (iterative insert + disambiguation)
+    3. Load clean files as ground truth
+    4. Compare every DB cell against ground truth, per table and per field
+
+    Returns detailed per-table, per-field accuracy with mismatch samples.
+    """
+    # ── Step 1: Run the error pipeline ──
+    pipeline_result = run_pipeline()
+
+    # ── Step 2: Load clean ground truth into memory ──
+    ground_truth = {}
+    for filename, table_name in CLEAN_FILES.items():
+        path = os.path.join(CLEAN_DIR, filename)
+        if not os.path.exists(path):
+            continue
+        config = TABLES[table_name]
+        df = read_file(path)
+        if df.empty:
+            continue
+        mapping = map_columns(list(df.columns), table_name)
+        if not mapping:
+            continue
+
+        rows = {}
+        for _, row in df.iterrows():
+            normalized, is_valid, _ = normalize_row(row.to_dict(), mapping, config)
+            if not is_valid:
+                continue
+            kv = normalized.get(config['key'])
+            if kv is None:
+                continue
+            if config['multi_row']:
+                rows.setdefault(kv, []).append(normalized)
+            else:
+                rows[kv] = normalized
+        ground_truth[table_name] = rows
+
+    # ── Step 3: Compare DB against ground truth per table ──
+    table_results = []
+    overall_total_cells = 0
+    overall_correct_cells = 0
+
+    for table_name, clean_rows in ground_truth.items():
+        config = TABLES[table_name]
+        Model = apps.get_model('api', config['model'])
+        key_field = config['key']
+
+        # Load DB data
+        model_fields = _get_model_fields(Model)
+        db_rows = {}
+        for obj in Model.objects.all().iterator():
+            row = {f: getattr(obj, f, None) for f in model_fields}
+            kv = row.get(key_field)
+            if kv is None:
+                continue
+            if config['multi_row']:
+                db_rows.setdefault(kv, []).append(row)
+            else:
+                db_rows[kv] = row
+
+        clean_keys = set(clean_rows.keys())
+        db_keys = set(db_rows.keys())
+        matched_keys = clean_keys & db_keys
+        missing_keys = clean_keys - db_keys
+        extra_keys = db_keys - clean_keys
+
+        # Get mapped fields for comparison
+        clean_filename = [f for f, t in CLEAN_FILES.items() if t == table_name][0]
+        clean_path = os.path.join(CLEAN_DIR, clean_filename)
+        mapping = map_columns(list(read_file(clean_path).columns), table_name)
+        compare_fields = sorted(
+            set(mapping.values()) & set(model_fields) - {key_field, 'source_clinic'}
+        )
+
+        field_results = []
+        table_total_cells = 0
+        table_correct_cells = 0
+        table_mismatches = []
+
+        for field in compare_fields:
+            total = 0
+            correct = 0
+            mismatches = []
+
+            for kv in sorted(matched_keys):
+                if config['multi_row']:
+                    clean_list = clean_rows[kv]
+                    db_list = db_rows.get(kv, [])
+                    if not clean_list or not db_list:
+                        continue
+                    sv = _norm_val(clean_list[0].get(field))
+                    dv = _norm_val(db_list[0].get(field))
+                else:
+                    sv = _norm_val(clean_rows[kv].get(field))
+                    dv = _norm_val(db_rows[kv].get(field))
+
+                if not sv and not dv:
+                    continue
+                total += 1
+                if _vals_match(sv, dv):
+                    correct += 1
+                elif len(mismatches) < 3:
+                    mismatches.append({
+                        'key': str(kv), 'expected': sv, 'got': dv,
+                    })
+
+            acc = round(correct / total * 100, 1) if total > 0 else 100.0
+            field_results.append({
+                'field': field,
+                'total': total,
+                'correct': correct,
+                'wrong': total - correct,
+                'accuracy': acc,
+                'mismatches': mismatches,
+            })
+            table_total_cells += total
+            table_correct_cells += correct
+            table_mismatches.extend(
+                [dict(m, field=field) for m in mismatches]
+            )
+
+        table_accuracy = round(
+            table_correct_cells / table_total_cells * 100, 2
+        ) if table_total_cells > 0 else 100.0
+
+        p_table = pipeline_result.get('tables', {}).get(table_name, {})
+
+        table_results.append({
+            'table': table_name,
+            'label': _table_label(table_name),
+            'clean_rows': len(clean_keys),
+            'db_rows': len(db_keys),
+            'matched_keys': len(matched_keys),
+            'missing_from_db': len(missing_keys),
+            'extra_in_db': len(extra_keys),
+            'recovery_rate': round(
+                len(matched_keys) / len(clean_keys) * 100, 1
+            ) if clean_keys else 100.0,
+            'error_rows_ingested': p_table.get('error_rows_total', 0),
+            'rows_inserted': p_table.get('inserted', 0),
+            'corrupted_dropped': p_table.get('corrupted_remaining', 0),
+            'overall_accuracy': table_accuracy,
+            'total_cells': table_total_cells,
+            'correct_cells': table_correct_cells,
+            'wrong_cells': table_total_cells - table_correct_cells,
+            'field_results': field_results,
+            'mismatch_sample': table_mismatches[:20],
+        })
+
+        overall_total_cells += table_total_cells
+        overall_correct_cells += table_correct_cells
+
+    overall_accuracy = round(
+        overall_correct_cells / overall_total_cells * 100, 2
+    ) if overall_total_cells > 0 else 100.0
+
+    return {
+        'status': 'completed',
+        'pipeline_iterations': pipeline_result.get('iterations', 0),
+        'overall_accuracy': overall_accuracy,
+        'overall_total_cells': overall_total_cells,
+        'overall_correct_cells': overall_correct_cells,
+        'overall_wrong_cells': overall_total_cells - overall_correct_cells,
+        'tables': table_results,
+    }

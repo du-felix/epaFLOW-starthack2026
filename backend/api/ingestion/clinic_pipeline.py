@@ -18,6 +18,7 @@ from .reader import read_file
 from .schema import (
     TABLES, map_columns, detect_table, infer_columns, has_real_headers,
 )
+from . import llm_service
 
 logger = logging.getLogger(__name__)
 
@@ -94,14 +95,14 @@ def _read_clinic_file(filepath):
 
 
 def _get_column_mapping(df, table_name, had_no_headers):
-    """Get column mapping, trying alias-based first then content-based fallback.
+    """Get column mapping, trying alias-based first, then LLM, then heuristics.
 
-    Returns (mapping, confidences, method) where method is 'alias' or 'infer'.
+    Returns (mapping, confidences, method) where method is 'alias', 'llm+alias',
+    'llm+infer', or 'infer'.
     """
     # Try alias-based mapping first (only if we have real named headers)
     if not had_no_headers:
         alias_mapping = map_columns(list(df.columns), table_name)
-        # Check coverage: what fraction of model fields did we map?
         config = TABLES.get(table_name, {})
         all_fields = set(config.get('aliases', {}).values())
         matched_fields = set(alias_mapping.values())
@@ -110,6 +111,36 @@ def _get_column_mapping(df, table_name, had_no_headers):
         if coverage >= 0.5:
             confidences = {col: 1.0 for col in alias_mapping}
             return alias_mapping, confidences, 'alias'
+
+        # Alias coverage is low — try LLM semantic matching for unmapped columns
+        if llm_service.is_available():
+            unmapped_cols = [c for c in df.columns if c not in alias_mapping]
+            remaining_fields = [f for f in all_fields if f not in matched_fields]
+            if unmapped_cols and remaining_fields:
+                llm_matches = llm_service.semantic_column_match(
+                    [str(c) for c in unmapped_cols],
+                    list(remaining_fields),
+                    table_context=table_name,
+                )
+                for src_str, (target, conf) in llm_matches.items():
+                    # Find the original column key matching this string
+                    for col in unmapped_cols:
+                        if str(col) == src_str and target not in alias_mapping.values():
+                            alias_mapping[col] = target
+                            break
+
+                # Recheck coverage
+                matched_fields = set(alias_mapping.values())
+                new_coverage = len(matched_fields) / max(len(all_fields), 1)
+                if new_coverage >= 0.3:
+                    confidences = {}
+                    for col in alias_mapping:
+                        src_str = str(col)
+                        if src_str in llm_matches:
+                            confidences[col] = llm_matches[src_str][1]
+                        else:
+                            confidences[col] = 1.0  # alias-matched
+                    return alias_mapping, confidences, 'llm+alias'
 
     # Fallback: content-based inference
     inferred, confidences = infer_columns(df, table_name=table_name)
@@ -442,5 +473,120 @@ def run_clinic_harmonization(dry_run=False, verbose=False):
             'DRY RUN: No data was written to the database. '
             'row counts show what would be inserted.'
         )
+    else:
+        # Enrich CaseData from all ingested tables
+        case_data_stats = _enrich_case_data()
+        results['case_data_enrichment'] = case_data_stats
 
     return results
+
+
+def _enrich_case_data():
+    """Populate CaseData table by joining data from all other ingested tables.
+
+    Collects unique case_ids from labs, ICD, medication, etc., then builds
+    CaseData rows by aggregating demographics (age, gender, patient_id),
+    diagnoses (ICD), and dates (admission/discharge) from across tables.
+
+    Returns stats dict with counts.
+    """
+    from django.db.models import Q
+    CaseData = apps.get_model('api', 'CaseData')
+    ImportLabsData = apps.get_model('api', 'ImportLabsData')
+    ImportIcd10Data = apps.get_model('api', 'ImportIcd10Data')
+    ImportMedicationInpatientData = apps.get_model('api', 'ImportMedicationInpatientData')
+    ImportNursingDailyReportsData = apps.get_model('api', 'ImportNursingDailyReportsData')
+    ImportDeviceMotionData = apps.get_model('api', 'ImportDeviceMotionData')
+
+    # Collect all unique case_ids across tables
+    case_ids = set()
+    for Model in [ImportLabsData, ImportIcd10Data, ImportMedicationInpatientData,
+                  ImportNursingDailyReportsData, ImportDeviceMotionData]:
+        ids = Model.objects.exclude(case_id__isnull=True).values_list(
+            'case_id', flat=True).distinct()
+        case_ids.update(ids)
+
+    if not case_ids:
+        return {'cases_created': 0, 'cases_updated': 0, 'total_cases': 0}
+
+    created = 0
+    updated = 0
+
+    for cid in sorted(case_ids):
+        case_obj, was_created = CaseData.objects.get_or_create(
+            e2i222=cid,
+            defaults={},
+        )
+        changed = False
+
+        # ── From Labs: age, gender, patient_id ──
+        lab = ImportLabsData.objects.filter(case_id=cid).first()
+        if lab:
+            if lab.age and not case_obj.age_years:
+                try:
+                    case_obj.age_years = int(lab.age)
+                    changed = True
+                except (ValueError, TypeError):
+                    pass
+            if lab.gender and not case_obj.gender:
+                case_obj.gender = lab.gender
+                changed = True
+            if lab.patient_id and not case_obj.patient_id:
+                try:
+                    case_obj.patient_id = int(parse_id(lab.patient_id))
+                    changed = True
+                except (ValueError, TypeError):
+                    pass
+
+        # ── From ICD: primary diagnosis, admission/discharge dates ──
+        icd = ImportIcd10Data.objects.filter(case_id=cid).first()
+        if icd:
+            if icd.primary_icd10_code and not case_obj.icd:
+                case_obj.icd = icd.primary_icd10_code
+                changed = True
+            if icd.patient_id and not case_obj.patient_id:
+                try:
+                    pid = parse_id(icd.patient_id)
+                    if pid is not None:
+                        case_obj.patient_id = pid
+                        changed = True
+                except (ValueError, TypeError):
+                    pass
+
+        # ── From Medication: admission/discharge dates, ward ──
+        med = ImportMedicationInpatientData.objects.filter(case_id=cid).first()
+        if med:
+            if hasattr(med, 'admission_datetime') and med.admission_datetime and not case_obj.e2i223:
+                try:
+                    from django.utils.dateparse import parse_datetime
+                    dt = parse_datetime(str(med.admission_datetime))
+                    if dt:
+                        case_obj.e2i223 = dt
+                        changed = True
+                except Exception:
+                    pass
+            if hasattr(med, 'discharge_datetime') and med.discharge_datetime and not case_obj.e2i228:
+                try:
+                    from django.utils.dateparse import parse_datetime
+                    dt = parse_datetime(str(med.discharge_datetime))
+                    if dt:
+                        case_obj.e2i228 = dt
+                        changed = True
+                except Exception:
+                    pass
+
+        if changed:
+            case_obj.save()
+            if was_created:
+                created += 1
+            else:
+                updated += 1
+        elif was_created:
+            case_obj.save()
+            created += 1
+
+    return {
+        'cases_created': created,
+        'cases_updated': updated,
+        'total_cases': CaseData.objects.count(),
+    }

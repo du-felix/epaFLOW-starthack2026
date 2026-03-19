@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { runPipeline, runVerification, runCrossValidation, runRoundtripTest, runClinicHarmonization, getStats } from '../api'
+import { runPipeline, runVerification, runCrossValidation, runRoundtripTest, runClinicHarmonization, runAccuracyTest, getStats } from '../api'
 
 const TABLE_LABELS = {
   import_labs_data: 'Lab Results',
@@ -45,6 +45,11 @@ const TABS = [
       <path d="M2.25 21h19.5m-18-18v18m10.5-18v18m6-13.5V21M6.75 6.75h.75m-.75 3h.75m-.75 3h.75m3-6h.75m-.75 3h.75m-.75 3h.75M6.75 21v-3.375c0-.621.504-1.125 1.125-1.125h2.25c.621 0 1.125.504 1.125 1.125V21M3 3h12m-.75 4.5H21m-3 4.5h.008v.008H18v-.008zm0 3h.008v.008H18v-.008zm0 3h.008v.008H18v-.008z" />
     </svg>
   )},
+  { id: 'accuracy', label: 'Accuracy Test', icon: (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5">
+      <path d="M3 13.125C3 12.504 3.504 12 4.125 12h2.25c.621 0 1.125.504 1.125 1.125v6.75C7.5 20.496 6.996 21 6.375 21h-2.25A1.125 1.125 0 013 19.875v-6.75zM9.75 8.625c0-.621.504-1.125 1.125-1.125h2.25c.621 0 1.125.504 1.125 1.125v11.25c0 .621-.504 1.125-1.125 1.125h-2.25a1.125 1.125 0 01-1.125-1.125V8.625zM16.5 4.125c0-.621.504-1.125 1.125-1.125h2.25C20.496 3 21 3.504 21 4.125v15.75c0 .621-.504 1.125-1.125 1.125h-2.25a1.125 1.125 0 01-1.125-1.125V4.125z" />
+    </svg>
+  )},
 ]
 
 export default function Pipeline() {
@@ -78,6 +83,12 @@ export default function Pipeline() {
   const [chFileExpanded, setChFileExpanded] = useState(null)
   const [chDryRun, setChDryRun] = useState(false)
   const [chColExpanded, setChColExpanded] = useState(null)
+
+  const [atRunning, setAtRunning] = useState(false)
+  const [atResult, setAtResult] = useState(null)
+  const [atError, setAtError] = useState('')
+  const [atExpanded, setAtExpanded] = useState(null)
+  const [atFieldExpanded, setAtFieldExpanded] = useState(null)
 
   const handleRun = async () => {
     setRunning(true)
@@ -145,6 +156,19 @@ export default function Pipeline() {
       setChError(e.message)
     }
     setChRunning(false)
+  }
+
+  const handleAccuracyTest = async () => {
+    setAtRunning(true)
+    setAtError('')
+    setAtResult(null)
+    try {
+      const res = await runAccuracyTest()
+      setAtResult(res)
+    } catch (e) {
+      setAtError(e.message)
+    }
+    setAtRunning(false)
   }
 
   const tables = result?.tables || {}
@@ -839,6 +863,144 @@ export default function Pipeline() {
                     </div>
                   )
                 })}
+              </div>
+            </>
+          )}
+        </div>
+      )}
+
+      {/* ═══ Section 6: Accuracy Test ═══ */}
+      {activeTab === 'accuracy' && (
+        <div className="section">
+          <div className="section-header">
+            <h2>Accuracy Test — Error Pipeline vs Ground Truth</h2>
+            <button className="btn btn-primary" onClick={handleAccuracyTest} disabled={atRunning}>
+              {atRunning ? 'Running...' : 'Run Accuracy Test'}
+            </button>
+          </div>
+          <p className="section-desc">
+            Runs the full error pipeline on corrupted test data, then compares every recovered cell
+            against the clean ground truth dataset to measure mapping accuracy.
+          </p>
+
+          {atRunning && <LoadingState text="Running error pipeline + ground truth comparison... This may take a minute." />}
+          {atError && <div className="error-banner">{atError}</div>}
+
+          {atResult && !atRunning && (
+            <>
+              {/* Overall summary KPIs */}
+              <div className="kpi-row">
+                <KPI
+                  value={`${atResult.overall_accuracy}%`}
+                  label="Overall Accuracy"
+                  accent={atResult.overall_accuracy >= 99 ? 'green' : atResult.overall_accuracy >= 90 ? 'yellow' : 'red'}
+                />
+                <KPI value={atResult.overall_total_cells?.toLocaleString()} label="Total Cells Compared" />
+                <KPI value={atResult.overall_correct_cells?.toLocaleString()} label="Correct Cells" accent="green" />
+                <KPI value={atResult.overall_wrong_cells?.toLocaleString()} label="Wrong Cells" accent={atResult.overall_wrong_cells > 0 ? 'red' : 'green'} />
+                <KPI value={`${atResult.pipeline_iterations}`} label="Pipeline Iterations" />
+              </div>
+
+              {/* Per-table results */}
+              <div className="cv-list">
+                {atResult.tables?.map((t, i) => (
+                  <div key={i} className="cv-check">
+                    <div className="cv-check-header" onClick={() => setAtExpanded(atExpanded === i ? null : i)}>
+                      <div className="cv-check-left">
+                        <span className={`cv-indicator ${t.overall_accuracy >= 99 ? 'pass' : t.overall_accuracy >= 90 ? 'warn' : 'fail'}`}>
+                          {t.overall_accuracy >= 99 ? 'PASS' : t.overall_accuracy >= 90 ? 'WARN' : 'FAIL'}
+                        </span>
+                        <span className="cv-check-name">{t.label}</span>
+                      </div>
+                      <div className="cv-check-right">
+                        <span className="at-stat">{t.overall_accuracy}% accuracy</span>
+                        <span className="at-stat-dim">{t.matched_keys}/{t.clean_rows} keys recovered</span>
+                        <span className="cv-toggle">{atExpanded === i ? '−' : '+'}</span>
+                      </div>
+                    </div>
+
+                    {atExpanded === i && (
+                      <div className="cv-check-body">
+                        {/* Table-level stats */}
+                        <div className="at-stats-grid">
+                          <div className="at-stat-card">
+                            <span className="at-stat-val">{t.error_rows_ingested}</span>
+                            <span className="at-stat-lbl">Error Rows Ingested</span>
+                          </div>
+                          <div className="at-stat-card">
+                            <span className="at-stat-val">{t.rows_inserted}</span>
+                            <span className="at-stat-lbl">Rows Inserted</span>
+                          </div>
+                          <div className="at-stat-card">
+                            <span className="at-stat-val">{t.corrupted_dropped}</span>
+                            <span className="at-stat-lbl">Corrupted Dropped</span>
+                          </div>
+                          <div className="at-stat-card">
+                            <span className="at-stat-val">{t.recovery_rate}%</span>
+                            <span className="at-stat-lbl">Key Recovery Rate</span>
+                          </div>
+                          <div className="at-stat-card">
+                            <span className="at-stat-val">{t.missing_from_db}</span>
+                            <span className="at-stat-lbl">Missing from DB</span>
+                          </div>
+                          <div className="at-stat-card">
+                            <span className="at-stat-val">{t.extra_in_db}</span>
+                            <span className="at-stat-lbl">Extra in DB</span>
+                          </div>
+                        </div>
+
+                        {/* Per-field accuracy */}
+                        <h4 className="at-field-title">Per-Field Accuracy</h4>
+                        <div className="at-field-list">
+                          {t.field_results?.map((f, fi) => (
+                            <div key={fi} className="at-field-row">
+                              <div
+                                className="at-field-header"
+                                onClick={() => setAtFieldExpanded(atFieldExpanded === `${i}-${fi}` ? null : `${i}-${fi}`)}
+                              >
+                                <span className="at-field-name">{f.field}</span>
+                                <div className="at-field-bar-wrap">
+                                  <div className="at-field-bar">
+                                    <div
+                                      className="at-field-bar-fill"
+                                      style={{
+                                        width: `${f.accuracy}%`,
+                                        background: f.accuracy >= 99 ? 'var(--green)' : f.accuracy >= 90 ? 'var(--yellow)' : 'var(--red)',
+                                      }}
+                                    />
+                                  </div>
+                                  <span className="at-field-pct">{f.accuracy}%</span>
+                                  <span className="at-field-counts">{f.correct}/{f.total}</span>
+                                </div>
+                              </div>
+                              {atFieldExpanded === `${i}-${fi}` && f.mismatches?.length > 0 && (
+                                <div className="at-field-mismatches">
+                                  <MiniTable
+                                    rows={f.mismatches}
+                                    cols={['key', 'expected', 'got']}
+                                    variant="error"
+                                  />
+                                </div>
+                              )}
+                            </div>
+                          ))}
+                        </div>
+
+                        {/* Mismatch samples */}
+                        {t.mismatch_sample?.length > 0 && (
+                          <div className="at-mismatch-section">
+                            <h4>Mismatch Samples</h4>
+                            <MiniTable
+                              rows={t.mismatch_sample}
+                              cols={['key', 'field', 'expected', 'got']}
+                              variant="error"
+                            />
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                ))}
               </div>
             </>
           )}
