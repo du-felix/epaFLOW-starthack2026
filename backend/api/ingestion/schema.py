@@ -394,7 +394,6 @@ TABLES = {
             # ── Format 1: simple 9-col layout ──
             'fallid': 'case_id',
             'pid': 'patient_id',
-            'einschätzung': 'e0i001',
             'aufnahme': 'e0i002',
             'entlassund': 'e0i003',
             'station': 'e0i004',
@@ -420,7 +419,6 @@ TABLES = {
             'bmi': 'e0i021',
             'alter': 'e0i043',
             # ── Format 2: EPA code headers (433 cols) ──
-            'mandt': 'e0i001',
             'patgeb': 'e0i070',
             'patfal': 'case_id',
             'patfoe': 'e0i074',
@@ -434,11 +432,13 @@ TABLES = {
         },
         'fingerprint': {
             # Format 1
-            'fallid', 'einschätzung',
+            'fallid',
             # Format 2
-            'epa0001', 'patfal', 'mandt',
+            'epa0001', 'patfal',
             # Format 3/4
             'einschidfall', 'einschdat', 'instrvers', 'einschätzungstyp',
+            # Format Data-3 (E_I column naming)
+            'e2_i_226', 'e0_i_001',
             # Format 5 (encrypted) — detected via content-based fallback
         },
     },
@@ -553,6 +553,10 @@ try:
 except Exception:
     pass  # Non-fatal: static aliases remain
 
+# Data-3 (E_I format): e2i222 is FallNr → case_id.
+# Set after expansion so it cannot be overwritten by the dynamic loop.
+TABLES['import_ac_data']['aliases']['e2i222'] = 'case_id'
+
 
 def get_sid_to_field_map():
     """Return the SID→model field mapping built from IID-SID-ITEM.csv."""
@@ -571,11 +575,18 @@ def map_columns(source_columns, table_name):
     # Build case-insensitive lookup
     alias_lower = {k.lower(): v for k, v in aliases.items()}
 
+    # Also build the set of valid target field names (identity mapping for
+    # columns that are already named correctly, e.g. after a pivot)
+    valid_fields = set(aliases.values())
+
     mapping = {}
     for col in source_columns:
         key = col.strip().lower()
         if key in alias_lower:
             mapping[col] = alias_lower[key]
+        elif col in valid_fields:
+            # Column is already a valid target field name — map to itself
+            mapping[col] = col
 
     return mapping
 

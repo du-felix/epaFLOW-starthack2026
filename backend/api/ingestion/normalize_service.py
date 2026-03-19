@@ -198,9 +198,53 @@ def _pivot_ac_long_to_wide(df):
             rename_map[c] = target
     wide_df.rename(columns=rename_map, inplace=True)
 
+    # Deduplicate column names: when a header column (e.g. 'Einschätzung') and
+    # a SID entry both rename to the same field, keep the rightmost (last) one.
+    if wide_df.columns.duplicated().any():
+        seen = {}
+        for i, col in enumerate(wide_df.columns):
+            seen[col] = i
+        keep_set = set(seen.values())
+        wide_df = wide_df.iloc[:, [i for i in range(len(wide_df.columns)) if i in keep_set]]
+
     logger.info('Pivoted epaAC long format: %d rows → %d assessments, %d columns',
                 len(df), len(wide_df), len(wide_df.columns))
     return wide_df
+
+
+# ---------------------------------------------------------------------------
+# epaAC Data-3 E_I format detection and normalization
+# ---------------------------------------------------------------------------
+
+_AC_EI_PATTERN = re.compile(r'^E[02]_I_\d+', re.IGNORECASE)
+
+
+def _is_ac_ei_format(df):
+    """Check if DataFrame has E0_I_/E2_I_ column naming (Data-3 format)."""
+    count = sum(1 for c in df.columns if _AC_EI_PATTERN.match(str(c)))
+    return count >= 5
+
+
+def _normalize_ac_ei_columns(df):
+    """Normalize E2_I_222 (E3_I_0889)(STRING) -> e2i222 column names for Data-3."""
+    rename = {}
+    drop_cols = []
+    seen_fields = {}
+    for col in df.columns:
+        col_str = str(col)
+        # Strip parenthetical suffixes: " (E3_I_0889)(STRING)"
+        base = re.sub(r'\s*\([^)]+\)\s*(\([^)]+\))?', '', col_str).strip()
+        m = re.match(r'^E([02])_I_(\d+)$', base, re.IGNORECASE)
+        if m:
+            field = 'e' + m.group(1).lower() + 'i' + m.group(2)
+            if field in seen_fields:
+                drop_cols.append(col)
+            else:
+                seen_fields[field] = col
+                rename[col] = field
+    df = df.drop(columns=drop_cols, errors='ignore')
+    df = df.rename(columns=rename)
+    return df
 
 
 # ---------------------------------------------------------------------------
@@ -527,6 +571,10 @@ def upload_and_normalize(uploaded_files):
             df = _pivot_ac_long_to_wide(df)
             had_no_headers = False  # wide df has proper column names
 
+        # Normalize epaAC Data-3 E_I column naming (E2_I_222 → e2i222)
+        if table_name == 'import_ac_data' and _is_ac_ei_format(df):
+            df = _normalize_ac_ei_columns(df)
+
         config = TABLES[table_name]
 
         # Full mapping chain: alias → LLM → infer
@@ -752,7 +800,10 @@ def _read_uploaded_file(uploaded_file):
             df = read_file(tmp.name)
     else:
         # CSV — use first-line column-count heuristic for separator
-        text = content.decode('utf-8', errors='replace')
+        try:
+            text = content.decode('utf-8')
+        except UnicodeDecodeError:
+            text = content.decode('latin-1')
         sep = _sniff_sep_from_text(text)
         try:
             df = pd.read_csv(
@@ -760,7 +811,7 @@ def _read_uploaded_file(uploaded_file):
             )
         except Exception:
             try:
-                text = content.decode('latin-1', errors='replace')
+                text = content.decode('latin-1')
                 df = pd.read_csv(
                     io.StringIO(text), sep=sep, dtype=str,
                     on_bad_lines='skip',
@@ -785,7 +836,10 @@ def _read_uploaded_file(uploaded_file):
             except Exception:
                 return pd.DataFrame(), False
         elif not filename.endswith('.pdf'):
-            text = content.decode('utf-8', errors='replace')
+            try:
+                text = content.decode('utf-8')
+            except UnicodeDecodeError:
+                text = content.decode('latin-1')
             sep = _sniff_sep_from_text(text)
             try:
                 df = pd.read_csv(
