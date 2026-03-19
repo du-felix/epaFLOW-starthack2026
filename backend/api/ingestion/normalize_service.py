@@ -485,7 +485,44 @@ def upload_and_normalize(uploaded_files):
 
     fingerprints = {}
 
+    # Expand archives into flat (filename, content_bytes) pairs
+    # Simple wrapper to unify UploadedFile and raw bytes through the same pipeline
+    class _RawFile:
+        """Minimal file-like wrapper for bytes that came from an archive."""
+        def __init__(self, name, content):
+            self.name = name
+            self._content = content
+            self._read = False
+
+        def read(self):
+            return self._content
+
+    flat_files = []
     for uf in uploaded_files:
+        name_lower = uf.name.lower()
+        if name_lower.endswith('.zip') or name_lower.endswith('.tar') \
+                or name_lower.endswith('.tar.gz') or name_lower.endswith('.tgz') \
+                or name_lower.endswith('.tar.bz2'):
+            content = uf.read()
+            extracted = _extract_archive(content, uf.name)
+            if extracted:
+                session['files'].append({
+                    'name': uf.name,
+                    'status': 'archive',
+                    'detail': f'Extracted {len(extracted)} file(s)',
+                })
+                for member_name, member_bytes in extracted:
+                    flat_files.append(_RawFile(member_name, member_bytes))
+            else:
+                session['files'].append({
+                    'name': uf.name,
+                    'status': 'error',
+                    'detail': 'Archive is empty or contains no CSV/XLSX files',
+                })
+        else:
+            flat_files.append(uf)
+
+    for uf in flat_files:
         filename = uf.name
         clinic = _detect_clinic(filename)
 
@@ -703,100 +740,231 @@ def _get_column_mapping(df, table_name, had_no_headers):
     return {}, {}, 'none'
 
 
+def _excel_engine(filename_lower):
+    """Return the right pandas excel engine for a filename."""
+    return 'xlrd' if filename_lower.endswith('.xls') else 'openpyxl'
+
+
+def _read_excel_content(content, filename_lower):
+    """Read Excel bytes → best DataFrame across all non-empty sheets.
+
+    Strategy per sheet:
+      1. Read with header=0; if columns look like data, re-read header=None.
+      2. Skip sheets with <2 rows or <2 columns.
+      3. Handle CSV-in-Excel (all data jammed into one comma-separated column).
+    Returns (df, had_no_headers) for the largest usable sheet.
+    """
+    engine = _excel_engine(filename_lower)
+    buf = io.BytesIO(content)
+    best_df, best_no_hdr = pd.DataFrame(), False
+
+    try:
+        xl = pd.ExcelFile(buf, engine=engine)
+        sheet_names = xl.sheet_names
+    except Exception as e:
+        logger.warning('ExcelFile open failed (%s): %s', filename_lower, e)
+        return pd.DataFrame(), False
+
+    for sheet in sheet_names:
+        try:
+            df = xl.parse(sheet, dtype=str)
+        except Exception:
+            continue
+
+        if df.empty:
+            continue
+
+        # CSV-in-Excel: CSV text stored raw in cells (one or multiple columns).
+        # Covers:
+        #   a) Single column where entire row is one comma-separated string
+        #   b) Multiple columns where first column name contains commas
+        #      (header packed as CSV in cell A1; data split across cells at
+        #       field boundaries to stay under ~255-char Excel cell limit)
+        # Must check BEFORE the < 2 columns guard.
+        first_col = str(df.columns[0])
+        unnamed_count = sum(1 for c in df.columns if str(c).startswith('Unnamed:'))
+        is_csv_in_excel = (
+            ',' in first_col and (
+                len(df.columns) == 1
+                or unnamed_count > 0
+            )
+        )
+        if is_csv_in_excel:
+            try:
+                import csv as _csv
+                raw = xl.parse(sheet, dtype=str, header=None)
+                # Each row's cells are CSV fragments split at field boundaries.
+                # Join them back with comma to reconstruct the original CSV row,
+                # then parse with csv.reader. Rows with more fields than the
+                # header are truncated (not dropped) to preserve case_id etc.
+                row_texts = []
+                for _, row in raw.iterrows():
+                    parts = [
+                        str(v) for v in row.values
+                        if v is not None and str(v) not in ('nan', '') and str(v).strip()
+                    ]
+                    if parts:
+                        row_texts.append(','.join(parts))
+                if row_texts:
+                    reader = _csv.reader(row_texts)
+                    headers = next(reader, None)
+                    if headers:
+                        n = len(headers)
+                        data_rows = []
+                        for row in reader:
+                            if not row:
+                                continue
+                            if len(row) >= n:
+                                data_rows.append(row[:n])
+                            elif len(row) >= max(1, n - 3):
+                                data_rows.append(row + [''] * (n - len(row)))
+                        if data_rows:
+                            df = pd.DataFrame(data_rows, columns=headers)
+            except Exception:
+                pass
+
+        if len(df.columns) < 2:
+            continue
+
+        # If headers look like data, re-read without header
+        no_hdr = False
+        if not has_real_headers(df) or (df.empty and len(df.columns) > 0):
+            try:
+                df = xl.parse(sheet, dtype=str, header=None)
+                no_hdr = True
+            except Exception:
+                continue
+
+        # Handle XLSX where first N rows are metadata before real headers
+        # Look for the first row where >50% of cells are non-null strings
+        if not no_hdr and len(df) > 0:
+            null_frac = df.iloc[0].isna().mean() if not df.empty else 1.0
+            if null_frac > 0.5:
+                # Try finding header row among first 10 rows
+                try:
+                    raw_no_hdr = xl.parse(sheet, dtype=str, header=None)
+                    for r in range(min(10, len(raw_no_hdr))):
+                        row_vals = raw_no_hdr.iloc[r].dropna()
+                        if len(row_vals) >= max(2, len(df.columns) * 0.4):
+                            df = xl.parse(sheet, dtype=str, header=r)
+                            df = df.dropna(how='all').reset_index(drop=True)
+                            break
+                except Exception:
+                    pass
+
+        if df.empty or len(df.columns) < 2:
+            continue
+
+        # Keep the sheet with the most rows
+        if len(df) > len(best_df):
+            best_df, best_no_hdr = df, no_hdr
+
+    return best_df, best_no_hdr
+
+
 def _read_uploaded_file(uploaded_file):
     """Read a Django UploadedFile into a DataFrame.
 
-    Returns (df, had_no_headers) where had_no_headers indicates the first row
-    was data and the file was re-read with header=None.
+    Returns (df, had_no_headers).
     """
     filename = uploaded_file.name.lower()
     content = uploaded_file.read()
 
-    df = pd.DataFrame()
-
     if filename.endswith('.xlsx') or filename.endswith('.xls'):
-        try:
-            df = pd.read_excel(
-                io.BytesIO(content), dtype=str, engine='openpyxl'
-            )
-            # Handle CSV-in-Excel: data crammed into one column as
-            # comma-separated text
-            if len(df.columns) > 0 and ',' in str(df.columns[0]):
-                raw = pd.read_excel(
-                    io.BytesIO(content), dtype=str, engine='openpyxl',
-                    header=None,
-                )
-                lines = []
-                for _, row in raw.iterrows():
-                    parts = [
-                        str(v) for v in row.values
-                        if v is not None and str(v).strip() != 'nan'
-                    ]
-                    lines.append(','.join(parts))
-                if lines:
-                    text = '\n'.join(lines)
-                    try:
-                        df = pd.read_csv(
-                            io.StringIO(text), dtype=str,
-                            on_bad_lines='skip',
-                        )
-                    except Exception:
-                        pass
-        except Exception:
-            return pd.DataFrame(), False
-    elif filename.endswith('.pdf'):
+        return _read_excel_content(content, filename)
+
+    if filename.endswith('.pdf'):
         import tempfile
         with tempfile.NamedTemporaryFile(suffix='.pdf', delete=False) as tmp:
             tmp.write(content)
             tmp.flush()
             df = read_file(tmp.name)
-    else:
-        # CSV — use first-line column-count heuristic for separator
-        text = content.decode('utf-8', errors='replace')
-        sep = _sniff_sep_from_text(text)
+        return (df, False) if not df.empty else (pd.DataFrame(), False)
+
+    # CSV — sniff encoding + separator
+    for encoding in ('utf-8', 'utf-8-sig', 'latin-1', 'cp1252'):
         try:
-            df = pd.read_csv(
-                io.StringIO(text), sep=sep, dtype=str, on_bad_lines='skip'
-            )
+            text = content.decode(encoding, errors='replace')
+            break
         except Exception:
-            try:
-                text = content.decode('latin-1', errors='replace')
-                df = pd.read_csv(
-                    io.StringIO(text), sep=sep, dtype=str,
-                    on_bad_lines='skip',
-                )
-            except Exception:
-                return pd.DataFrame(), False
+            continue
+    else:
+        return pd.DataFrame(), False
+
+    sep = _sniff_sep_from_text(text)
+    df = pd.DataFrame()
+    try:
+        df = pd.read_csv(io.StringIO(text), sep=sep, dtype=str, on_bad_lines='skip')
+    except Exception:
+        return pd.DataFrame(), False
 
     if len(df.columns) == 0:
-        return df, False
+        return pd.DataFrame(), False
 
-    # Check if headers are real or if first row is data.
-    # Also check when df has 0 rows — the single data line was consumed as
-    # column names (common for 1-line CSVs without headers).
     if not has_real_headers(df) or (df.empty and len(df.columns) > 0):
-        # Re-read without headers
-        if filename.endswith('.xlsx') or filename.endswith('.xls'):
-            try:
-                df = pd.read_excel(
-                    io.BytesIO(content), dtype=str, header=None,
-                    engine='openpyxl',
-                )
-            except Exception:
-                return pd.DataFrame(), False
-        elif not filename.endswith('.pdf'):
-            text = content.decode('utf-8', errors='replace')
-            sep = _sniff_sep_from_text(text)
-            try:
-                df = pd.read_csv(
-                    io.StringIO(text), sep=sep, dtype=str, header=None,
-                    on_bad_lines='skip',
-                )
-            except Exception:
-                return pd.DataFrame(), False
+        try:
+            df = pd.read_csv(
+                io.StringIO(text), sep=sep, dtype=str, header=None,
+                on_bad_lines='skip',
+            )
+        except Exception:
+            return pd.DataFrame(), False
         return df, True
 
     return df, False
+
+
+def _extract_archive(content, archive_name):
+    """Extract a ZIP or TAR archive into a list of (filename, bytes) tuples.
+
+    Only extracts CSV and XLSX/XLS files; skips directories and other types.
+    """
+    import zipfile
+    import tarfile
+
+    results = []
+    name_lower = archive_name.lower()
+
+    def _is_data_file(name):
+        n = name.lower()
+        return n.endswith('.csv') or n.endswith('.xlsx') or n.endswith('.xls')
+
+    if zipfile.is_zipfile(io.BytesIO(content)):
+        try:
+            with zipfile.ZipFile(io.BytesIO(content)) as zf:
+                for info in zf.infolist():
+                    if info.is_dir():
+                        continue
+                    # Use just the basename so clinic detection still works
+                    member_name = info.filename.split('/')[-1]
+                    if not _is_data_file(member_name):
+                        continue
+                    try:
+                        results.append((member_name, zf.read(info.filename)))
+                    except Exception as e:
+                        logger.warning('ZIP extract %s failed: %s', info.filename, e)
+        except Exception as e:
+            logger.warning('ZIP open failed: %s', e)
+        return results
+
+    try:
+        with tarfile.open(fileobj=io.BytesIO(content)) as tf:
+            for member in tf.getmembers():
+                if not member.isfile():
+                    continue
+                member_name = member.name.split('/')[-1]
+                if not _is_data_file(member_name):
+                    continue
+                try:
+                    f = tf.extractfile(member)
+                    if f:
+                        results.append((member_name, f.read()))
+                except Exception as e:
+                    logger.warning('TAR extract %s failed: %s', member.name, e)
+    except Exception as e:
+        logger.warning('TAR open failed: %s', e)
+
+    return results
 
 
 def _sniff_sep_from_text(text):
@@ -1601,6 +1769,7 @@ def save_session_to_db(session_id, clean_only=True):
     Returns dict with per-table insert counts and totals, or error dict.
     """
     from api.models import (
+        CaseClinicMap,
         ImportAcData, ImportLabsData, ImportIcd10Data,
         ImportDeviceMotionData, ImportDevice1HzMotionData,
         ImportMedicationInpatientData, ImportNursingDailyReportsData,
@@ -1654,11 +1823,7 @@ def save_session_to_db(session_id, clean_only=True):
                     continue
                 kwargs[field] = value
 
-            # Add source_clinic if available
             clinic = row.get('clinic')
-            if clinic and 'source_clinic' in model_fields:
-                kwargs['source_clinic'] = clinic
-
             try:
                 objects.append(Model(**kwargs))
             except Exception as e:
@@ -1690,11 +1855,31 @@ def save_session_to_db(session_id, clean_only=True):
         total_failed += failed
         tables_affected.append(table_name)
 
-        # Update clinic breakdown counts
+        # Update clinic breakdown counts + build CaseClinicMap entries
+        model_field_names = {f.name for f in Model._meta.get_fields()}
+        has_case_id = 'case_id' in model_field_names
+        clinic_map_entries = []
         for row in rows[:inserted]:
             clinic = row.get('clinic')
             if clinic and clinic in clinic_breakdown:
                 clinic_breakdown[clinic]['inserted'] += 1
+            if clinic and has_case_id:
+                cid = row['normalized'].get('case_id')
+                pid = row['normalized'].get('patient_id')
+                if cid is not None:
+                    try:
+                        clinic_map_entries.append(CaseClinicMap(
+                            case_id=int(cid),
+                            patient_id=int(pid) if pid is not None else None,
+                            clinic_name=clinic,
+                        ))
+                    except (ValueError, TypeError):
+                        pass
+        if clinic_map_entries:
+            try:
+                CaseClinicMap.objects.bulk_create(clinic_map_entries, ignore_conflicts=True)
+            except Exception as e:
+                logger.warning('CaseClinicMap bulk_create failed: %s', e)
 
         results[table_name] = {
             'inserted': inserted,
@@ -1706,6 +1891,22 @@ def save_session_to_db(session_id, clean_only=True):
     # Serialize clinic_breakdown sets to lists
     for c in clinic_breakdown:
         clinic_breakdown[c]['tables'] = sorted(clinic_breakdown[c]['tables'])
+
+    # Upsert Clinic registry entries
+    try:
+        from api.models import Clinic
+        for clinic_name, info in clinic_breakdown.items():
+            clinic_obj, created = Clinic.objects.get_or_create(name=clinic_name)
+            if created or not clinic_obj.clinic_key:
+                clinic_obj.clinic_key = f'CLN-{clinic_obj.pk:04d}'
+                clinic_obj.save(update_fields=['clinic_key'])
+            # Update aggregated stats
+            clinic_obj.total_rows = (clinic_obj.total_rows or 0) + info['inserted']
+            clinic_obj.clean_rows = (clinic_obj.clean_rows or 0) + info['inserted']
+            clinic_obj.files_imported = (clinic_obj.files_imported or 0) + len(info['tables'])
+            clinic_obj.save(update_fields=['total_rows', 'clean_rows', 'files_imported', 'last_seen'])
+    except Exception as e:
+        logger.warning('Failed to upsert Clinic entries: %s', e)
 
     # Compute overall clean/corrupted counts
     total_rows_all = sum(

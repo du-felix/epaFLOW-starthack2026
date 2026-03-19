@@ -80,7 +80,7 @@ body {
   font-weight: 500;
 }
 
-.nav { flex: 1; padding: 12px 10px; display: flex; flex-direction: column; gap: 2px; }
+.nav { flex: 1; padding: 12px 10px; display: flex; flex-direction: column; gap: 2px; overflow-y: auto; }
 .nav-btn {
   display: flex;
   align-items: center;
@@ -105,6 +105,9 @@ body {
 .sidebar-bottom {
   padding: 14px 20px;
   border-top: 1px solid #30363d;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
 }
 .backend-status { display: flex; align-items: center; gap: 8px; }
 .status-dot {
@@ -441,9 +444,10 @@ code {
 }
 
 /* ═══════ Mini Bars ═══════ */
-.mini-bar-wrap { display: flex; align-items: center; gap: 8px; min-width: 100px; }
-.mini-bar { height: 6px; border-radius: 3px; flex-shrink: 0; min-width: 2px; }
-.mini-bar-wrap span { font-size: 11px; color: var(--text2); white-space: nowrap; }
+.mini-bar-wrap { display: flex; align-items: center; gap: 6px; }
+.mini-bar-track { width: 64px; flex-shrink: 0; height: 6px; background: var(--border-light); border-radius: 3px; overflow: hidden; }
+.mini-bar { height: 6px; border-radius: 3px; }
+.mini-bar-wrap span { font-size: 11px; color: var(--text2); white-space: nowrap; flex-shrink: 0; }
 
 /* ═══════ Accuracy Bar ═══════ */
 .accuracy-bar-wrap { margin: 16px 0; }
@@ -693,12 +697,13 @@ h3 { font-size: 14px; font-weight: 600; margin: 0; }
 /* Ring chart */
 .ring-container {
   display: flex;
+  flex-direction: column;
   align-items: center;
-  gap: 20px;
+  gap: 16px;
 }
 .ring-svg {
-  width: 120px;
-  height: 120px;
+  width: 130px;
+  height: 130px;
   flex-shrink: 0;
 }
 .ring-pct {
@@ -715,7 +720,8 @@ h3 { font-size: 14px; font-weight: 600; margin: 0; }
 .ring-legend {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 6px;
+  width: 100%;
 }
 .legend-item {
   display: flex;
@@ -728,6 +734,7 @@ h3 { font-size: 14px; font-weight: 600; margin: 0; }
   color: var(--text);
   margin-left: auto;
   font-variant-numeric: tabular-nums;
+  padding-left: 8px;
 }
 .legend-dot {
   width: 10px;
@@ -2127,6 +2134,85 @@ h3 { font-size: 14px; font-weight: 600; margin: 0; }
 
 .ip-dropzone { min-height: 220px; }
 
+/* ── Import History ── */
+.ip-history {
+  margin-top: 28px;
+}
+.ip-history-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text2);
+  text-transform: uppercase;
+  letter-spacing: 0.5px;
+  margin: 0 0 12px;
+}
+.ip-history-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.ip-history-row {
+  display: grid;
+  grid-template-columns: 110px 160px 1fr auto;
+  align-items: center;
+  gap: 16px;
+  padding: 10px 16px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  font-size: 13px;
+}
+.ip-history-date {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.ip-history-day { font-weight: 600; color: var(--text); }
+.ip-history-time { font-size: 11px; color: var(--text3); }
+.ip-history-stats {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+}
+.ip-history-clean { color: var(--green); font-weight: 600; font-variant-numeric: tabular-nums; }
+.ip-history-corrupt { color: var(--red); font-weight: 600; font-variant-numeric: tabular-nums; }
+.ip-history-bar-wrap {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.ip-history-bar {
+  flex: 1;
+  height: 6px;
+  background: var(--border-light);
+  border-radius: 3px;
+  overflow: hidden;
+  min-width: 60px;
+}
+.ip-history-bar-fill {
+  height: 6px;
+  background: var(--green);
+  border-radius: 3px;
+  transition: width 0.4s ease;
+}
+.ip-history-pct { font-size: 11px; color: var(--text2); white-space: nowrap; flex-shrink: 0; width: 32px; text-align: right; }
+.ip-history-tags {
+  display: flex;
+  gap: 4px;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+.ip-history-tag {
+  font-size: 10px;
+  font-weight: 600;
+  padding: 2px 7px;
+  border-radius: 10px;
+  white-space: nowrap;
+}
+.ip-history-tag.clinic { background: rgba(88,166,255,0.12); color: #58a6ff; }
+.ip-history-tag.table { background: var(--border-light); color: var(--text2); }
+
 .ip-nav-bar {
   display: flex;
   justify-content: space-between;
@@ -2295,11 +2381,6 @@ h3 { font-size: 14px; font-weight: 600; margin: 0; }
 .ak-dl-btn { font-size: 11px !important; padding: 3px 8px !important; }
 
 /* ═══ Settings gear button & mode badge ═══ */
-.sidebar-bottom {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
 .st-gear-btn {
   display: flex;
   align-items: center;
@@ -2604,6 +2685,15 @@ h3 { font-size: 14px; font-weight: 600; margin: 0; }
 .dbv-total { font-size: 12px; color: var(--text3); }
 .dbv-saving { font-size: 12px; color: var(--primary); }
 .dbv-empty { padding: 40px; text-align: center; color: var(--text3); font-size: 14px; }
+.dbv-clinic-bar {
+  display: flex; align-items: center; gap: 10px;
+  padding: 8px 12px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  margin-bottom: 10px;
+}
+.dbv-clinic-label { font-size: 12px; font-weight: 600; color: var(--text2); white-space: nowrap; }
 
 .dbv-wrap {
   flex: 1;

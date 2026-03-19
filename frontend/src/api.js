@@ -193,6 +193,11 @@ export function dataEndpointUrl(tableName, apiKey, format = 'json') {
   return `${API_URL}/data/${tableName}/?api_key=${apiKey}&format=${format}`
 }
 
+// ── Clinics ──
+export async function getClinics() {
+  return request('/clinics/')
+}
+
 // ── Error Log ──
 export async function getErrorLog({ source = '' } = {}) {
   const params = source ? `?source=${source}` : ''

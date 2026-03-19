@@ -1,4 +1,5 @@
 import { useState, useEffect, useCallback, useMemo, memo } from 'react'
+import { getClinics } from '../api'
 
 const API_URL = 'http://localhost:8000/api'
 
@@ -60,6 +61,13 @@ const Cell = memo(function Cell({ value, rowId, field, onStartEdit, editingCell,
   )
 })
 
+// Tables that support clinic filtering via CaseClinicMap (have case_id)
+const CLINIC_FILTER_TABLES = new Set([
+  'import_labs_data', 'import_icd10_data', 'import_device_motion_data',
+  'import_device_1hz_motion_data', 'import_medication_inpatient_data',
+  'import_nursing_daily_reports_data', 'import_ac_data',
+])
+
 export default function DbViewer() {
   const [activeTable, setActiveTable] = useState(TABLES[0])
   const [tableCounts, setTableCounts] = useState({})
@@ -67,6 +75,10 @@ export default function DbViewer() {
   const [total, setTotal] = useState(0)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
+
+  // Clinic filter
+  const [clinics, setClinics] = useState([])
+  const [clinicFilter, setClinicFilter] = useState('')
 
   // Sort / search / page
   const [sort, setSort] = useState('id')
@@ -81,6 +93,11 @@ export default function DbViewer() {
   const [editValue, setEditValue] = useState('')
   const [saving, setSaving] = useState(false)
 
+  // Load clinics on mount
+  useEffect(() => {
+    getClinics().then(r => setClinics(r.clinics || [])).catch(() => {})
+  }, [])
+
   // Load row counts for all tables on mount
   useEffect(() => {
     Promise.all(
@@ -92,13 +109,14 @@ export default function DbViewer() {
     })
   }, [])
 
-  const loadData = useCallback(async (table, sortField, sortDir, searchVal, pageNum) => {
+  const loadData = useCallback(async (table, sortField, sortDir, searchVal, pageNum, clinic) => {
     setLoading(true)
     setError('')
     try {
       const offset = pageNum * pageSize
       const params = new URLSearchParams({ sort: sortField, dir: sortDir, limit: pageSize, offset })
       if (searchVal) params.set('search', searchVal)
+      if (clinic && CLINIC_FILTER_TABLES.has(table)) params.set('clinic', clinic)
       const res = await apiGet(`/db/${table}/?${params}`)
       setRows(res.rows)
       setTotal(res.total)
@@ -109,12 +127,13 @@ export default function DbViewer() {
   }, [pageSize])
 
   useEffect(() => {
-    loadData(activeTable, sort, dir, search, page)
-  }, [activeTable, sort, dir, search, page, loadData])
+    loadData(activeTable, sort, dir, search, page, clinicFilter)
+  }, [activeTable, sort, dir, search, page, clinicFilter, loadData])
 
   const handleTableChange = (t) => {
     setActiveTable(t); setPage(0); setSort('id'); setDir('asc')
     setSearch(''); setSearchInput(''); setEditingCell(null)
+    if (!CLINIC_FILTER_TABLES.has(t)) setClinicFilter('')
   }
 
   const handleSort = (field) => {
@@ -200,6 +219,28 @@ export default function DbViewer() {
           </button>
         ))}
       </div>
+
+      {/* Clinic filter */}
+      {CLINIC_FILTER_TABLES.has(activeTable) && clinics.length > 0 && (
+        <div className="dbv-clinic-bar">
+          <label className="dbv-clinic-label">Clinic</label>
+          <select
+            className="nf-select"
+            value={clinicFilter}
+            onChange={e => { setClinicFilter(e.target.value); setPage(0) }}
+          >
+            <option value="">All clinics</option>
+            {clinics.map(c => (
+              <option key={c.id} value={c.name}>{c.clinic_key} — {c.name}</option>
+            ))}
+          </select>
+          {clinicFilter && (
+            <button className="btn small outline" onClick={() => { setClinicFilter(''); setPage(0) }}>
+              Clear
+            </button>
+          )}
+        </div>
+      )}
 
       {/* Toolbar */}
       <div className="dbv-toolbar">

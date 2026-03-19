@@ -40,4 +40,5 @@ urlpatterns = [
     path('db/<str:table_name>/<int:pk>/', views.db_row_update),
     path('db-delete/<str:table_name>/<int:pk>/', views.db_row_delete),
     path('error-log/', views.error_log_view),
+    path('clinics/', views.clinics_view),
 ]

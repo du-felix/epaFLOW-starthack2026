@@ -1,8 +1,8 @@
-import { useState, useCallback, useMemo, useRef, memo } from 'react'
+import { useState, useCallback, useMemo, useRef, memo, useEffect } from 'react'
 import {
   uploadAndNormalize, bulkEdit, reflagTable,
   updateMapping, getAvailableFields, exportMappedUrl,
-  saveToDb, exportSqliteUrl, exportMegaUrl,
+  saveToDb, exportSqliteUrl, exportMegaUrl, getImportLogs,
 } from '../api'
 
 const STEPS = ['Upload', 'Review & Fix', 'Column Mapping', 'Export']
@@ -77,6 +77,14 @@ export default function ImportPipeline() {
   const [error, setError] = useState('')
   const [dragOver, setDragOver] = useState(false)
   const fileInput = useRef(null)
+  const [importHistory, setImportHistory] = useState([])
+
+  useEffect(() => {
+    getImportLogs().then(r => {
+      const uploads = (r.logs || []).filter(l => l.run_type === 'upload')
+      setImportHistory(uploads)
+    }).catch(() => {})
+  }, [session]) // refresh when a new session is saved
 
   // Review step
   const [activeTable, setActiveTable] = useState(null)
@@ -290,36 +298,85 @@ export default function ImportPipeline() {
 
       {/* Step 0: Upload */}
       {step === 0 && (
-        <div
-          className={`dropzone ip-dropzone${dragOver ? ' dropzone-active' : ''}`}
-          onDragOver={(e) => { e.preventDefault(); setDragOver(true) }}
-          onDragLeave={() => setDragOver(false)}
-          onDrop={onDrop}
-          onClick={() => fileInput.current?.click()}
-        >
-          <input
-            ref={fileInput}
-            type="file"
-            multiple
-            accept=".csv,.xlsx,.xls,.pdf"
-            style={{ display: 'none' }}
-            onChange={(e) => handleUpload(e.target.files)}
-          />
-          <div className="dropzone-content">
-            <svg className="dropzone-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5">
-              <path d="M3 16.5v2.25A2.25 2.25 0 005.25 21h13.5A2.25 2.25 0 0021 18.75V16.5m-13.5-9L12 3m0 0l4.5 4.5M12 3v13.5" />
-            </svg>
-            <p className="dropzone-text">Drop CSV, XLSX, or PDF files here</p>
-            <p className="dropzone-hint">Data will be auto-normalized, flagged, and column-mapped</p>
+        <>
+        {uploading ? (
+          <div className="loading-state">
+            <div className="loader" />
+            <p>Reading files, normalizing data, detecting column mappings...</p>
           </div>
-        </div>
-      )}
+        ) : (
+          <div
+            className={`dropzone ip-dropzone${dragOver ? ' dropzone-active' : ''}`}
+            onDragOver={(e) => { e.preventDefault(); setDragOver(true) }}
+            onDragLeave={() => setDragOver(false)}
+            onDrop={onDrop}
+            onClick={() => fileInput.current?.click()}
+          >
+            <input
+              ref={fileInput}
+              type="file"
+              multiple
+              accept=".csv,.xlsx,.xls,.pdf,.zip,.tar,.tgz,.gz"
+              style={{ display: 'none' }}
+              onChange={(e) => handleUpload(e.target.files)}
+            />
+            <div className="dropzone-content">
+              <svg className="dropzone-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5">
+                <path d="M3 16.5v2.25A2.25 2.25 0 005.25 21h13.5A2.25 2.25 0 0021 18.75V16.5m-13.5-9L12 3m0 0l4.5 4.5M12 3v13.5" />
+              </svg>
+              <p className="dropzone-text">Drop CSV, XLSX, PDF, or ZIP/TAR archives here</p>
+              <p className="dropzone-hint">Archives are auto-extracted — data will be normalized, flagged, and column-mapped</p>
+            </div>
+          </div>
+        )}
 
-      {uploading && (
-        <div className="loading-state">
-          <div className="loader" />
-          <p>Reading files, normalizing data, detecting column mappings...</p>
-        </div>
+        {/* Import history */}
+        {!uploading && importHistory.length > 0 && (
+          <div className="ip-history">
+            <h2 className="ip-history-title">Previous Imports</h2>
+            <div className="ip-history-list">
+              {importHistory.map(log => {
+                const total = (log.rows_inserted || 0) + (log.rows_failed || 0)
+                const pct = total > 0 ? Math.round((log.rows_inserted / total) * 100) : 100
+                const date = new Date(log.started_at)
+                const clinics = log.clinic_breakdown ? Object.keys(log.clinic_breakdown) : []
+                const tables = log.tables_affected || []
+                return (
+                  <div key={log.id} className="ip-history-row">
+                    <div className="ip-history-date">
+                      <span className="ip-history-day">{date.toLocaleDateString()}</span>
+                      <span className="ip-history-time">{date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span>
+                    </div>
+                    <div className="ip-history-stats">
+                      <span className="ip-history-clean">{(log.rows_inserted || 0).toLocaleString()} clean</span>
+                      {log.rows_failed > 0 && (
+                        <span className="ip-history-corrupt">{log.rows_failed.toLocaleString()} corrupt</span>
+                      )}
+                    </div>
+                    <div className="ip-history-bar-wrap">
+                      <div className="ip-history-bar">
+                        <div className="ip-history-bar-fill" style={{ width: `${pct}%` }} />
+                      </div>
+                      <span className="ip-history-pct">{pct}%</span>
+                    </div>
+                    <div className="ip-history-tags">
+                      {clinics.map(c => (
+                        <span key={c} className="ip-history-tag clinic">{c}</span>
+                      ))}
+                      {tables.slice(0, 3).map(t => (
+                        <span key={t} className="ip-history-tag table">{TABLE_LABELS[t] || t}</span>
+                      ))}
+                      {tables.length > 3 && (
+                        <span className="ip-history-tag table">+{tables.length - 3} more</span>
+                      )}
+                    </div>
+                  </div>
+                )
+              })}
+            </div>
+          </div>
+        )}
+        </>
       )}
 
       {/* Step 1: Review & Fix */}

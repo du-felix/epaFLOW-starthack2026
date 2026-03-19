@@ -305,7 +305,6 @@ class ImportAcData(models.Model):
 class ImportLabsData(models.Model):
     """tbImportLabsData — Laboratory values with flags and reference ranges."""
     case_id = models.BigIntegerField(null=True, blank=True, db_index=True)
-    source_clinic = models.CharField(max_length=64, blank=True, default='')
     patient_id = models.CharField(max_length=256, blank=True, default='')
     gender = models.CharField(max_length=16, blank=True, default='')
     age = models.CharField(max_length=16, blank=True, default='')
@@ -378,7 +377,6 @@ class ImportLabsData(models.Model):
 class ImportIcd10Data(models.Model):
     """tbImportIcd10Data — Diagnosis and procedure codes."""
     case_id = models.BigIntegerField(null=True, blank=True, db_index=True)
-    source_clinic = models.CharField(max_length=64, blank=True, default='')
     patient_id = models.CharField(max_length=256, blank=True, default='')
     ward = models.CharField(max_length=256, blank=True, default='')
     admission_date = models.CharField(max_length=256, blank=True, default='')
@@ -398,7 +396,6 @@ class ImportIcd10Data(models.Model):
 class ImportDeviceMotionData(models.Model):
     """tbImportDeviceMotionData — Hourly aggregated motion/fall sensor data."""
     case_id = models.BigIntegerField(null=True, blank=True, db_index=True)
-    source_clinic = models.CharField(max_length=64, blank=True, default='')
     timestamp = models.DateTimeField(null=True, blank=True)
     patient_id = models.CharField(max_length=256, blank=True, default='')
     movement_index_0_100 = models.CharField(max_length=256, blank=True, default='')
@@ -415,7 +412,6 @@ class ImportDeviceMotionData(models.Model):
 class ImportDevice1HzMotionData(models.Model):
     """tbImportDevice1HzMotionData — Raw 1Hz accelerometer + pressure mat data."""
     case_id = models.BigIntegerField(null=True, blank=True, db_index=True)
-    source_clinic = models.CharField(max_length=64, blank=True, default='')
     timestamp = models.DateTimeField(null=True, blank=True)
     patient_id = models.CharField(max_length=256, blank=True, default='')
     device_id = models.CharField(max_length=256, blank=True, default='')
@@ -442,7 +438,6 @@ class ImportDevice1HzMotionData(models.Model):
 class ImportMedicationInpatientData(models.Model):
     """tbImportMedicationInpatientData — Medication orders, changes, administrations."""
     case_id = models.BigIntegerField(null=True, blank=True, db_index=True)
-    source_clinic = models.CharField(max_length=64, blank=True, default='')
     patient_id = models.CharField(max_length=256, blank=True, default='')
     record_type = models.CharField(max_length=256, blank=True, default='')
     encounter_id = models.CharField(max_length=256, blank=True, default='')
@@ -476,7 +471,6 @@ class ImportMedicationInpatientData(models.Model):
 class ImportNursingDailyReportsData(models.Model):
     """tbImportNursingDailyReportsData — Free-text nursing shift notes."""
     case_id = models.BigIntegerField(null=True, blank=True, db_index=True)
-    source_clinic = models.CharField(max_length=64, blank=True, default='')
     patient_id = models.CharField(max_length=256, blank=True, default='')
     ward = models.CharField(max_length=256, blank=True, default='')
     report_date = models.CharField(max_length=256, blank=True, default='')
@@ -536,6 +530,37 @@ class ErrorLog(models.Model):
     class Meta:
         db_table = 'error_log'
         ordering = ['-created_at']
+
+
+class CaseClinicMap(models.Model):
+    """Maps case_id + patient_id to clinic name — separate from the main data tables."""
+    case_id = models.BigIntegerField(db_index=True)
+    patient_id = models.BigIntegerField(null=True, blank=True, db_index=True)
+    clinic_name = models.CharField(max_length=128, db_index=True)
+
+    class Meta:
+        db_table = 'case_clinic_map'
+        unique_together = [('case_id', 'clinic_name')]
+        ordering = ['clinic_name', 'case_id']
+
+
+class Clinic(models.Model):
+    """Per-clinic registry — not in TABLE_MODEL_MAP, not exposed via /api/data/."""
+    name = models.CharField(max_length=128, unique=True)
+    clinic_key = models.CharField(max_length=16, unique=True, blank=True, default='')
+    first_seen = models.DateTimeField(auto_now_add=True)
+    last_seen = models.DateTimeField(auto_now=True)
+    total_rows = models.IntegerField(default=0)
+    clean_rows = models.IntegerField(default=0)
+    corrupted_rows = models.IntegerField(default=0)
+    files_imported = models.IntegerField(default=0)
+
+    class Meta:
+        db_table = 'clinic'
+        ordering = ['name']
+
+    def __str__(self):
+        return f'{self.clinic_key} — {self.name}'
 
 
 class DataImportJob(models.Model):

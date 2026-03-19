@@ -11,7 +11,7 @@ from rest_framework.parsers import MultiPartParser
 from rest_framework.response import Response
 
 from .models import (
-    ApiKey,
+    ApiKey, CaseClinicMap, Clinic,
     CaseData, ErrorLog, ImportAcData, ImportDevice1HzMotionData,
     ImportDeviceMotionData, ImportIcd10Data, ImportLabsData,
     ImportLog, ImportMedicationInpatientData, ImportNursingDailyReportsData,
@@ -720,6 +720,16 @@ def db_table_view(request, table_name):
 
     qs = Model.objects.all()
 
+    # Clinic filter via CaseClinicMap (works for any table that has case_id)
+    clinic = request.GET.get('clinic', '').strip()
+    if clinic:
+        fields = {f.name for f in Model._meta.get_fields()}
+        if 'case_id' in fields:
+            clinic_case_ids = CaseClinicMap.objects.filter(
+                clinic_name=clinic
+            ).values_list('case_id', flat=True)
+            qs = qs.filter(case_id__in=clinic_case_ids)
+
     # Search across text fields
     search = request.GET.get('search', '').strip()
     if search:
@@ -767,17 +777,22 @@ def db_row_update(request, table_name, pk):
     except Model.DoesNotExist:
         return Response({'error': 'Row not found'}, status=404)
 
-    data = json.loads(request.body or b'{}')
-    update_fields = []
-    for field, value in data.items():
-        if field == 'id':
-            continue
-        if hasattr(obj, field):
-            setattr(obj, field, value if value != '' else None)
+    try:
+        update_fields = []
+        for field, value in request.data.items():
+            if field == 'id':
+                continue
+            try:
+                Model._meta.get_field(field)
+            except Exception:
+                continue
+            setattr(obj, field, value if value not in ('', None) else None)
             update_fields.append(field)
-    if update_fields:
-        obj.save(update_fields=update_fields)
-    return Response({'ok': True, 'id': obj.pk})
+        if update_fields:
+            obj.save(update_fields=update_fields)
+        return Response({'ok': True, 'id': obj.pk})
+    except Exception as e:
+        return Response({'error': str(e)}, status=400)
 
 
 @api_view(['DELETE'])
@@ -791,6 +806,21 @@ def db_row_delete(request, table_name, pk):
     except Exception as e:
         return Response({'error': str(e)}, status=400)
     return Response({'ok': True})
+
+
+# ── Clinics ──────────────────────────────────────────────────────────────────
+
+@api_view(['GET'])
+def clinics_view(request):
+    """GET /api/clinics/ — list all clinics with stats."""
+    clinics = list(Clinic.objects.values(
+        'id', 'name', 'clinic_key', 'first_seen', 'last_seen',
+        'total_rows', 'clean_rows', 'corrupted_rows', 'files_imported',
+    ))
+    for c in clinics:
+        c['first_seen'] = c['first_seen'].isoformat() if c['first_seen'] else None
+        c['last_seen'] = c['last_seen'].isoformat() if c['last_seen'] else None
+    return Response({'clinics': clinics})
 
 
 # ── Error Log ─────────────────────────────────────────────────────────────────
