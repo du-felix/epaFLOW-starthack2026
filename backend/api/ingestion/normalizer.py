@@ -18,9 +18,20 @@ FLAG_NORMALIZE = {'HH': 'H', 'LL': 'L'}
 VALID_FLAGS = {'H', 'L', 'N', 'A', ''}
 
 MONTH_MAP = {
+    # Englische Kurformen
     'jan': '01', 'feb': '02', 'mar': '03', 'apr': '04',
     'may': '05', 'jun': '06', 'jul': '07', 'aug': '08',
     'sep': '09', 'oct': '10', 'nov': '11', 'dec': '12',
+    
+    # Englische Vollformen
+    'january': '01', 'february': '02', 'march': '03', 'april': '04',
+    'june': '06', 'july': '07', 'august': '08', 'september': '09',
+    'october': '10', 'november': '11', 'december': '12',
+
+    # Deutsche Voll- und Kurzformen (wo sie abweichen)
+    'januar': '01', 'februar': '02', 'märz': '03', 'mär': '03', 
+    'mai': '05', 'juni': '06', 'juli': '07', 'oktober': '10', 
+    'okt': '10', 'dezember': '12', 'dez': '12'
 }
 
 SPECIAL_CHARS_RE = re.compile(r'[$^@#ß%&*üöä]+$')
