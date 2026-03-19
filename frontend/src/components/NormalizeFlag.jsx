@@ -1,5 +1,5 @@
 import { useState, useCallback, useMemo, useRef } from 'react'
-import { uploadAndNormalize, editRow, bulkEdit, exportCleanUrl, exportClinicZipUrl, exportMegaUrl, reflagTable } from '../api'
+import { uploadAndNormalize, editRow, bulkEdit, exportCleanUrl, exportClinicZipUrl, exportMegaUrl, exportSqliteUrl, reflagTable, saveToDb } from '../api'
 
 const TABLE_LABELS = {
   import_labs_data: 'Lab Results',
@@ -31,6 +31,8 @@ export default function NormalizeFlag() {
   const [saving, setSaving] = useState(false)
   const [pendingEdits, setPendingEdits] = useState({}) // key: `${rowIdx}-${field}` → value
   const [clinicFilter, setClinicFilter] = useState('') // '' = all, or 'Clinic 1' etc.
+  const [dbSaving, setDbSaving] = useState(false)
+  const [dbSaveResult, setDbSaveResult] = useState(null)
   const fileInput = useRef(null)
   const [dragOver, setDragOver] = useState(false)
 
@@ -154,6 +156,20 @@ export default function NormalizeFlag() {
     setSaving(false)
   }
 
+  const handleSaveToDb = async () => {
+    if (!session) return
+    setDbSaving(true)
+    setDbSaveResult(null)
+    setError('')
+    try {
+      const res = await saveToDb({ sessionId: session.session_id })
+      setDbSaveResult(res)
+    } catch (e) {
+      setError(e.message)
+    }
+    setDbSaving(false)
+  }
+
   const saveSingleEdit = async (rowIdx, field, value) => {
     setSaving(true)
     try {
@@ -203,39 +219,92 @@ export default function NormalizeFlag() {
         <p className="page-subtitle">Upload files, normalize data, detect and fix quality issues</p>
       </div>
 
-      {/* Upload zone */}
-      {!session && (
-        <div
-          className={`dropzone ${dragOver ? 'dropzone-active' : ''}`}
-          onDragOver={(e) => { e.preventDefault(); setDragOver(true) }}
-          onDragLeave={() => setDragOver(false)}
-          onDrop={onDrop}
-          onClick={() => fileInput.current?.click()}
-        >
-          <input
-            ref={fileInput}
-            type="file"
-            multiple
-            accept=".csv,.xlsx,.xls,.pdf"
-            style={{ display: 'none' }}
-            onChange={(e) => handleUpload(e.target.files)}
-          />
-          <div className="dropzone-content">
-            <svg className="dropzone-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5">
-              <path d="M3 16.5v2.25A2.25 2.25 0 005.25 21h13.5A2.25 2.25 0 0021 18.75V16.5m-13.5-9L12 3m0 0l4.5 4.5M12 3v13.5" />
-            </svg>
-            <p className="dropzone-text">Drop CSV, XLSX, or PDF files here</p>
-            <p className="dropzone-hint">or click to browse</p>
-          </div>
+      {/* Upload zone — always visible */}
+      <div
+        className={`dropzone ${session ? 'dropzone-compact' : ''} ${dragOver ? 'dropzone-active' : ''}`}
+        onDragOver={(e) => { e.preventDefault(); setDragOver(true) }}
+        onDragLeave={() => setDragOver(false)}
+        onDrop={onDrop}
+        onClick={() => fileInput.current?.click()}
+      >
+        <input
+          ref={fileInput}
+          type="file"
+          multiple
+          accept=".csv,.xlsx,.xls,.pdf"
+          style={{ display: 'none' }}
+          onChange={(e) => handleUpload(e.target.files)}
+        />
+        <div className="dropzone-content">
+          <svg className="dropzone-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5">
+            <path d="M3 16.5v2.25A2.25 2.25 0 005.25 21h13.5A2.25 2.25 0 0021 18.75V16.5m-13.5-9L12 3m0 0l4.5 4.5M12 3v13.5" />
+          </svg>
+          {!session
+            ? <>
+                <p className="dropzone-text">Drop CSV, XLSX, or PDF files here</p>
+                <p className="dropzone-hint">or click to browse</p>
+              </>
+            : <p className="dropzone-text">Drop more files or click to add</p>
+          }
         </div>
-      )}
+      </div>
 
       {uploading && <LoadingState text="Reading files, normalizing data, detecting issues..." />}
       {error && <div className="banner err">{error}</div>}
 
-      {/* File results */}
+      {/* Uploaded files list — shown below the dropzone */}
       {session && (
         <>
+          <div className="nf-file-list">
+            {session.files?.filter(f => !clinicFilter || f.clinic === clinicFilter).map((f, i) => (
+              <div key={i} className={`nf-file-chip ${f.status}`}>
+                <span className="nf-file-name">{f.name}</span>
+                {f.clinic && <span className="nf-file-clinic">{f.clinic}</span>}
+                {f.status === 'ok' && <span className="nf-file-info">{f.rows} rows → {TABLE_LABELS[f.table] || f.table}</span>}
+                {f.status === 'duplicate' && <span className="nf-file-info">Duplicate of {f.duplicate_of}</span>}
+                {f.status === 'error' && <span className="nf-file-info">{f.detail}</span>}
+              </div>
+            ))}
+          </div>
+
+          {/* Action buttons */}
+          <div className="nf-actions-bar">
+            <button
+              className="btn small primary"
+              onClick={handleSaveToDb}
+              disabled={dbSaving || !!dbSaveResult}
+              title="Persist clean rows into the database"
+            >
+              {dbSaving ? 'Saving...' : dbSaveResult ? 'Saved to DB' : 'Save to Database'}
+            </button>
+            <a className="btn small primary" href={exportSqliteUrl(session.session_id)} download
+               title="Download as SQLite3 file with target epaCC schema">
+              Download SQLite
+            </a>
+            {!session.clinics?.length && (
+              <a className="btn small outline" href={exportMegaUrl(session.session_id)} download>
+                Export All Merged (CSV)
+              </a>
+            )}
+            <button className="btn small outline" onClick={() => { setSession(null); setActiveTable(null); setPendingEdits({}); setClinicFilter(''); setDbSaveResult(null) }}>
+              Reset
+            </button>
+          </div>
+
+          {/* Save result banner */}
+          {dbSaveResult && (
+            <div className="banner ok-banner">
+              Saved {dbSaveResult.total_clean ?? dbSaveResult.total_inserted} clean rows to database
+              {dbSaveResult.total_corrupted > 0 && ` (${dbSaveResult.total_corrupted} corrupted rows skipped)`}
+              {' — '}
+              {Object.entries(dbSaveResult.tables || {}).map(([t, info]) => (
+                <span key={t} className="nf-file-info" style={{ marginRight: 8 }}>
+                  {TABLE_LABELS[t] || t}: {info.inserted}
+                </span>
+              ))}
+            </div>
+          )}
+
           {/* Clinic overview */}
           {session.clinics?.length > 0 && (
             <div className="nf-clinic-section">
@@ -283,26 +352,6 @@ export default function NormalizeFlag() {
               </div>
             </div>
           )}
-
-          <div className="nf-file-list">
-            {session.files?.filter(f => !clinicFilter || f.clinic === clinicFilter).map((f, i) => (
-              <div key={i} className={`nf-file-chip ${f.status}`}>
-                <span className="nf-file-name">{f.name}</span>
-                {f.clinic && <span className="nf-file-clinic">{f.clinic}</span>}
-                {f.status === 'ok' && <span className="nf-file-info">{f.rows} rows → {TABLE_LABELS[f.table] || f.table}</span>}
-                {f.status === 'duplicate' && <span className="nf-file-info">Duplicate of {f.duplicate_of}</span>}
-                {f.status === 'error' && <span className="nf-file-info">{f.detail}</span>}
-              </div>
-            ))}
-            <button className="btn small outline" onClick={() => { setSession(null); setActiveTable(null); setPendingEdits({}); setClinicFilter('') }}>
-              Upload New
-            </button>
-            {!session.clinics?.length && (
-              <a className="btn small outline" href={exportMegaUrl(session.session_id)} download>
-                Export All Merged (CSV)
-              </a>
-            )}
-          </div>
 
           {/* Table tabs */}
           {Object.keys(session.tables).length > 0 && (

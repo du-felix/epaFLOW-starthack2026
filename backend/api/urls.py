@@ -27,4 +27,6 @@ urlpatterns = [
     path('update-mapping/', views.update_mapping_view),
     path('export-mapped/<str:session_id>/<str:table_name>/', views.export_mapped),
     path('fields/<str:table_name>/', views.available_fields_view),
+    path('save-to-db/', views.save_to_db_view),
+    path('export-sqlite/<str:session_id>/', views.export_sqlite_view),
 ]

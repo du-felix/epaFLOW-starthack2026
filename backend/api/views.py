@@ -213,6 +213,13 @@ def import_logs(request):
         rt = l['run_type_label']
         run_type_counts[rt] = run_type_counts.get(rt, 0) + 1
 
+    # Gather DB table row counts
+    table_counts = {}
+    for tbl_name, Model in TABLE_MODEL_MAP.items():
+        cnt = Model.objects.count()
+        if cnt > 0:
+            table_counts[tbl_name] = cnt
+
     return Response({
         'logs': data,
         'summary': {
@@ -220,6 +227,7 @@ def import_logs(request):
             'total_inserted': total_inserted,
             'total_failed': total_failed,
             'run_type_counts': run_type_counts,
+            'table_counts': table_counts,
         },
     })
 
@@ -537,3 +545,67 @@ def available_fields_view(request, table_name):
     from .ingestion.normalize_service import get_available_fields
     fields = get_available_fields(table_name)
     return Response({'table': table_name, 'fields': fields})
+
+
+@api_view(['GET'])
+def export_sqlite_view(request, session_id):
+    """Download session data as SQLite3 file with the target epaCC schema."""
+    from .ingestion.normalize_service import export_session_sqlite
+
+    data, info = export_session_sqlite(session_id)
+    if data is None:
+        return Response({'error': info}, status=404)
+
+    response = HttpResponse(data, content_type='application/x-sqlite3')
+    response['Content-Disposition'] = f'attachment; filename="{info}"'
+    return response
+
+
+@api_view(['POST'])
+def save_to_db_view(request):
+    """Save normalized session data to the database.
+
+    Body: { session_id, clean_only? (default true) }
+    Creates ImportLog entry for analytics tracking.
+    """
+    from .ingestion.normalize_service import save_session_to_db
+
+    data = request.data
+    session_id = data.get('session_id')
+    if not session_id:
+        return Response({'error': 'session_id is required'}, status=400)
+
+    clean_only = data.get('clean_only', True)
+
+    t0 = time.time()
+    result = save_session_to_db(session_id, clean_only=clean_only)
+
+    if 'error' in result:
+        return Response(result, status=404)
+
+    # Build per-table breakdown for ImportLog
+    per_table = []
+    for tbl, info in result['tables'].items():
+        per_table.append({
+            'table': tbl,
+            'label': TABLE_LABELS.get(tbl, tbl),
+            'inserted': info['inserted'],
+            'failed': info['failed'],
+        })
+
+    _log_import(
+        'upload', t0,
+        rows_inserted=result.get('total_clean', result['total_inserted']),
+        rows_failed=result.get('total_corrupted', result['total_failed']),
+        files_processed=len(result.get('files', [])),
+        tables_affected=result['tables_affected'],
+        clinic_breakdown=result.get('clinic_breakdown', {}),
+        details={
+            'per_table': per_table,
+            'total_rows': result.get('total_rows', 0),
+            'total_clean': result.get('total_clean', 0),
+            'total_corrupted': result.get('total_corrupted', 0),
+        },
+    )
+
+    return Response(result)

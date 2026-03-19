@@ -122,10 +122,26 @@ export async function getAvailableFields(tableName) {
   return request(`/fields/${tableName}/`)
 }
 
+export async function saveToDb({ sessionId, cleanOnly = true }) {
+  return request('/save-to-db/', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ session_id: sessionId, clean_only: cleanOnly }),
+  })
+}
+
+export async function getDbStats() {
+  return request('/stats/')
+}
+
 export function exportClinicZipUrl(sessionId, clinicName) {
   return `${API_URL}/export-clinic/${sessionId}/${encodeURIComponent(clinicName)}/`
 }
 
 export function exportMegaUrl(sessionId) {
   return `${API_URL}/export-mega/${sessionId}/`
+}
+
+export function exportSqliteUrl(sessionId) {
+  return `${API_URL}/export-sqlite/${sessionId}/`
 }

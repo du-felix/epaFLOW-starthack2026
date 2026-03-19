@@ -1,5 +1,5 @@
-import { useState, useEffect } from 'react'
-import { getImportLogs } from '../api'
+import { useState, useEffect, useMemo } from 'react'
+import { getImportLogs, getDbStats } from '../api'
 
 const RUN_TYPE_COLORS = {
   'Error Pipeline': '#2563eb',
@@ -7,6 +7,18 @@ const RUN_TYPE_COLORS = {
   'Cross-Validation': '#ca8a04',
   'Round-Trip Test': '#7c3aed',
   'Clinic Harmonization': '#0891b2',
+  'File Upload': '#e85d04',
+}
+
+const TABLE_LABELS = {
+  import_labs_data: 'Lab Results',
+  import_icd10_data: 'ICD-10 / OPS',
+  import_device_motion_data: 'Device Motion',
+  import_device_1hz_motion_data: 'Device 1Hz',
+  import_medication_inpatient_data: 'Medications',
+  import_nursing_daily_reports_data: 'Nursing Reports',
+  import_ac_data: 'epaAC Assessments',
+  case_data: 'Case Data',
 }
 
 const STATUS_LABELS = {
@@ -17,20 +29,26 @@ const STATUS_LABELS = {
 
 export default function Analytics() {
   const [data, setData] = useState(null)
+  const [dbStats, setDbStats] = useState(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
   const [expanded, setExpanded] = useState(null)
+  // Filters
+  const [filterRunType, setFilterRunType] = useState('')
+  const [filterClinic, setFilterClinic] = useState('')
+  const [filterStatus, setFilterStatus] = useState('')
 
   useEffect(() => {
-    loadLogs()
+    loadAll()
   }, [])
 
-  const loadLogs = async () => {
+  const loadAll = async () => {
     setLoading(true)
     setError('')
     try {
-      const res = await getImportLogs()
-      setData(res)
+      const [logsRes, statsRes] = await Promise.all([getImportLogs(), getDbStats()])
+      setData(logsRes)
+      setDbStats(statsRes)
     } catch (e) {
       setError(e.message)
     }
@@ -39,27 +57,90 @@ export default function Analytics() {
 
   const logs = data?.logs || []
   const summary = data?.summary || {}
-  const totalInserted = summary.total_inserted || 0
-  const totalFailed = summary.total_failed || 0
-  const totalProcessed = totalInserted + totalFailed
+
+  // Compute clean vs corrupted from log details
+  const { totalClean, totalCorrupted } = useMemo(() => {
+    let clean = 0, corrupted = 0
+    logs.forEach(l => {
+      if (l.details?.total_clean !== undefined) {
+        clean += l.details.total_clean
+        corrupted += l.details.total_corrupted || 0
+      } else {
+        // Fallback: rows_inserted = clean, rows_failed = corrupted
+        clean += l.rows_inserted || 0
+        corrupted += l.rows_failed || 0
+      }
+    })
+    return { totalClean: clean, totalCorrupted: corrupted }
+  }, [logs])
+  const totalProcessed = totalClean + totalCorrupted
+
+  // Extract unique clinics from logs
+  const allClinics = useMemo(() => {
+    const clinics = new Set()
+    logs.forEach(l => {
+      if (l.clinic_breakdown) {
+        Object.keys(l.clinic_breakdown).forEach(c => clinics.add(c))
+      }
+    })
+    return Array.from(clinics).sort()
+  }, [logs])
+
+  // Extract unique run types
+  const allRunTypes = useMemo(() => {
+    const types = new Set()
+    logs.forEach(l => types.add(l.run_type_label))
+    return Array.from(types).sort()
+  }, [logs])
+
+  // Filtered logs
+  const filteredLogs = useMemo(() => {
+    let result = logs
+    if (filterRunType) result = result.filter(l => l.run_type_label === filterRunType)
+    if (filterStatus) result = result.filter(l => l.status === filterStatus)
+    if (filterClinic) {
+      result = result.filter(l =>
+        l.clinic_breakdown && Object.keys(l.clinic_breakdown).includes(filterClinic)
+      )
+    }
+    return result
+  }, [logs, filterRunType, filterStatus, filterClinic])
+
+  // DB table counts for the "Tables Populated" chart
+  const dbTableCounts = useMemo(() => {
+    if (!dbStats) return {}
+    const counts = {}
+    for (const [key, val] of Object.entries(dbStats)) {
+      if (val.count > 0) {
+        counts[TABLE_LABELS[key] || key] = val.count
+      }
+    }
+    return counts
+  }, [dbStats])
+
+  // Total DB rows
+  const totalDbRows = useMemo(() => {
+    if (!dbStats) return 0
+    return Object.values(dbStats).reduce((sum, v) => sum + (v.count || 0), 0)
+  }, [dbStats])
 
   return (
     <div className="page">
-      <div className="page-header">
-        <div>
-          <h1>Analytics Dashboard</h1>
-          <p className="muted">Import history, data quality overview, and pipeline run statistics.</p>
-        </div>
-        <button className="btn ghost" onClick={loadLogs} disabled={loading}>
+      <div className="page-top">
+        <h1 className="page-title">Analytics Dashboard</h1>
+        <p className="page-subtitle">Import history, data quality overview, and pipeline run statistics</p>
+      </div>
+      <div style={{ display: 'flex', justifyContent: 'flex-end', marginBottom: 12 }}>
+        <button className="btn small outline" onClick={loadAll} disabled={loading}>
           {loading ? 'Loading...' : 'Refresh'}
         </button>
       </div>
 
-      {error && <div className="banner err-banner">{error}</div>}
+      {error && <div className="banner err">{error}</div>}
 
       {loading && !data && (
-        <div className="pipeline-running">
-          <div className="spinner" />
+        <div className="loading-state">
+          <div className="loader" />
           <p>Loading analytics data...</p>
         </div>
       )}
@@ -67,25 +148,12 @@ export default function Analytics() {
       {data && (
         <>
           {/* ── Top Metrics ── */}
-          <div className="pipeline-summary">
-            <div className="summary-card">
-              <span className="summary-val">{summary.total_runs || 0}</span>
-              <span className="summary-label">Total Runs</span>
-            </div>
-            <div className="summary-card">
-              <span className="summary-val">{totalInserted.toLocaleString()}</span>
-              <span className="summary-label">Rows Inserted</span>
-            </div>
-            <div className={`summary-card ${totalFailed > 0 ? 'warn' : ''}`}>
-              <span className="summary-val">{totalFailed.toLocaleString()}</span>
-              <span className="summary-label">Rows Rejected</span>
-            </div>
-            <div className="summary-card">
-              <span className="summary-val">
-                {totalProcessed > 0 ? ((totalInserted / totalProcessed) * 100).toFixed(1) + '%' : '--'}
-              </span>
-              <span className="summary-label">Success Rate</span>
-            </div>
+          <div className="nf-stats-bar" style={{ marginBottom: 20 }}>
+            <div className="nf-stat"><span className="nf-stat-val">{summary.total_runs || 0}</span><span className="nf-stat-lbl">Total Runs</span></div>
+            <div className="nf-stat green"><span className="nf-stat-val">{totalClean.toLocaleString()}</span><span className="nf-stat-lbl">Clean Rows</span></div>
+            <div className="nf-stat red"><span className="nf-stat-val">{totalCorrupted.toLocaleString()}</span><span className="nf-stat-lbl">Corrupted Rows</span></div>
+            <div className="nf-stat"><span className="nf-stat-val">{totalProcessed > 0 ? ((totalClean / totalProcessed) * 100).toFixed(1) + '%' : '--'}</span><span className="nf-stat-lbl">Clean Rate</span></div>
+            <div className="nf-stat"><span className="nf-stat-val">{totalDbRows.toLocaleString()}</span><span className="nf-stat-lbl">Total DB Rows</span></div>
           </div>
 
           {/* ── Charts Row ── */}
@@ -94,20 +162,17 @@ export default function Analytics() {
             <div className="chart-card">
               <h3>Data Quality</h3>
               <div className="ring-container">
-                <RingChart
-                  inserted={totalInserted}
-                  failed={totalFailed}
-                />
+                <RingChart clean={totalClean} corrupted={totalCorrupted} />
                 <div className="ring-legend">
                   <div className="legend-item">
                     <span className="legend-dot" style={{ background: '#16a34a' }} />
-                    <span>Inserted</span>
-                    <strong>{totalInserted.toLocaleString()}</strong>
+                    <span>Clean</span>
+                    <strong>{totalClean.toLocaleString()}</strong>
                   </div>
                   <div className="legend-item">
                     <span className="legend-dot" style={{ background: '#dc2626' }} />
-                    <span>Rejected</span>
-                    <strong>{totalFailed.toLocaleString()}</strong>
+                    <span>Corrupted</span>
+                    <strong>{totalCorrupted.toLocaleString()}</strong>
                   </div>
                 </div>
               </div>
@@ -123,42 +188,27 @@ export default function Analytics() {
                     <div key={type} className="bar-row">
                       <span className="bar-label">{type}</span>
                       <div className="bar-track">
-                        <div
-                          className="bar-fill"
-                          style={{
-                            width: `${(count / maxCount) * 100}%`,
-                            background: RUN_TYPE_COLORS[type] || '#6b7280',
-                          }}
-                        />
+                        <div className="bar-fill" style={{ width: `${(count / maxCount) * 100}%`, background: RUN_TYPE_COLORS[type] || '#6b7280' }} />
                       </div>
                       <span className="bar-count">{count}</span>
                     </div>
                   )
                 })}
                 {Object.keys(summary.run_type_counts || {}).length === 0 && (
-                  <div className="empty">No runs recorded yet</div>
+                  <div className="empty-msg">No runs recorded yet</div>
                 )}
               </div>
             </div>
 
-            {/* Per-table row counts from recent pipeline runs */}
+            {/* Tables Populated — from live DB stats */}
             <div className="chart-card">
-              <h3>Tables Populated</h3>
+              <h3>Database Tables</h3>
               <div className="bar-chart">
                 {(() => {
-                  const tableTotals = {}
-                  logs.forEach(l => {
-                    if (l.details?.per_table) {
-                      l.details.per_table.forEach(t => {
-                        const key = t.label || t.table
-                        tableTotals[key] = (tableTotals[key] || 0) + (t.inserted || 0)
-                      })
-                    }
-                  })
-                  const entries = Object.entries(tableTotals)
-                  if (entries.length === 0) return <div className="empty">No table data yet</div>
+                  const entries = Object.entries(dbTableCounts)
+                  if (entries.length === 0) return <div className="empty-msg">No data in database yet</div>
                   const max = Math.max(...entries.map(([, v]) => v), 1)
-                  return entries.map(([name, count]) => (
+                  return entries.sort((a, b) => b[1] - a[1]).map(([name, count]) => (
                     <div key={name} className="bar-row">
                       <span className="bar-label">{name}</span>
                       <div className="bar-track">
@@ -172,17 +222,42 @@ export default function Analytics() {
             </div>
           </div>
 
-          {/* ── Import Log Table ── */}
-          <h2 style={{ margin: '28px 0 12px' }}>Import History</h2>
+          {/* ── Filters ── */}
+          <div className="nf-toolbar" style={{ marginTop: 24 }}>
+            <h2 style={{ margin: 0, fontSize: 16 }}>Import History</h2>
+            <div className="nf-filters">
+              <select className="nf-select" value={filterRunType} onChange={e => setFilterRunType(e.target.value)}>
+                <option value="">All run types</option>
+                {allRunTypes.map(t => <option key={t} value={t}>{t}</option>)}
+              </select>
+              <select className="nf-select" value={filterStatus} onChange={e => setFilterStatus(e.target.value)}>
+                <option value="">All statuses</option>
+                <option value="ok">Success</option>
+                <option value="warning">Warning</option>
+                <option value="error">Failed</option>
+              </select>
+              {allClinics.length > 0 && (
+                <select className="nf-select" value={filterClinic} onChange={e => setFilterClinic(e.target.value)}>
+                  <option value="">All clinics</option>
+                  {allClinics.map(c => <option key={c} value={c}>{c}</option>)}
+                </select>
+              )}
+              {(filterRunType || filterStatus || filterClinic) && (
+                <button className="btn small outline" onClick={() => { setFilterRunType(''); setFilterStatus(''); setFilterClinic('') }}>Clear</button>
+              )}
+            </div>
+          </div>
 
-          {logs.length === 0 && (
-            <div className="empty">
-              No imports recorded yet. Run the pipeline to see results here.
+          {filteredLogs.length === 0 && (
+            <div className="empty-msg" style={{ padding: 24, textAlign: 'center' }}>
+              {logs.length === 0
+                ? 'No imports recorded yet. Upload files and save to database to see results here.'
+                : 'No logs match the current filters.'}
             </div>
           )}
 
-          <div className="table-results">
-            {logs.map(log => {
+          <div className="analytics-log-list">
+            {filteredLogs.map(log => {
               const isOpen = expanded === log.id
               const statusClass = log.status === 'ok' ? 'ok' : log.status === 'warning' ? 'warn' : 'failed'
               const total = log.rows_inserted + log.rows_failed
@@ -196,7 +271,7 @@ export default function Analytics() {
                 <div key={log.id} className="result-card">
                   <div className="result-header" onClick={() => setExpanded(isOpen ? null : log.id)}>
                     <div className="result-title">
-                      <span className={`log-type-dot`} style={{ background: RUN_TYPE_COLORS[log.run_type_label] || '#6b7280' }} />
+                      <span className="log-type-dot" style={{ background: RUN_TYPE_COLORS[log.run_type_label] || '#6b7280' }} />
                       <h3>{log.run_type_label}</h3>
                       <span className="result-total">{dateStr}</span>
                     </div>
@@ -205,10 +280,10 @@ export default function Analytics() {
                         {STATUS_LABELS[log.status] || log.status}
                       </span>
                       {log.rows_inserted > 0 && (
-                        <span className="badge ok">{log.rows_inserted.toLocaleString()} inserted</span>
+                        <span className="badge ok">{log.rows_inserted.toLocaleString()} clean</span>
                       )}
                       {log.rows_failed > 0 && (
-                        <span className="badge failed">{log.rows_failed.toLocaleString()} rejected</span>
+                        <span className="badge failed">{log.rows_failed.toLocaleString()} corrupted</span>
                       )}
                       <span className="badge info">{durationStr}</span>
                       <span className="chevron">{isOpen ? '\u25B2' : '\u25BC'}</span>
@@ -222,13 +297,12 @@ export default function Analytics() {
                         <div><strong>Started:</strong> {dateStr}</div>
                         <div><strong>Duration:</strong> {durationStr}</div>
                         <div><strong>Status:</strong> {STATUS_LABELS[log.status] || log.status}</div>
-                        <div><strong>Rows inserted:</strong> {log.rows_inserted.toLocaleString()}</div>
-                        <div><strong>Rows rejected:</strong> {log.rows_failed.toLocaleString()}</div>
-                        {total > 0 && <div><strong>Success rate:</strong> {pct}%</div>}
+                        <div><strong>Clean rows:</strong> {log.rows_inserted.toLocaleString()}</div>
+                        <div><strong>Corrupted rows:</strong> {log.rows_failed.toLocaleString()}</div>
+                        {total > 0 && <div><strong>Clean rate:</strong> {pct}%</div>}
                         {log.files_processed > 0 && <div><strong>Files processed:</strong> {log.files_processed}</div>}
                       </div>
 
-                      {/* Success rate bar */}
                       {total > 0 && (
                         <div className="accuracy-bar-wrap">
                           <div className="accuracy-bar">
@@ -238,36 +312,44 @@ export default function Analytics() {
                             )}
                           </div>
                           <span className="accuracy-text">
-                            {log.rows_inserted.toLocaleString()} / {total.toLocaleString()} rows successful
+                            {log.rows_inserted.toLocaleString()} / {total.toLocaleString()} rows clean
                           </span>
                         </div>
                       )}
 
-                      {/* Tables affected */}
-                      {log.tables_affected?.length > 0 && (
+                      {/* Clinic breakdown */}
+                      {log.clinic_breakdown && Object.keys(log.clinic_breakdown).length > 0 && (
                         <div className="detail-section">
-                          <h4>Tables Affected</h4>
+                          <h4>Clinic Breakdown</h4>
                           <div className="file-list">
-                            {log.tables_affected.map(t => (
-                              <span key={t} className="file-tag clean-tag">{t}</span>
+                            {Object.entries(log.clinic_breakdown).map(([clinic, info]) => (
+                              <span key={clinic} className="file-tag clean-tag">
+                                {clinic}: {info.inserted} rows
+                                {info.tables?.length > 0 && ` (${info.tables.join(', ')})`}
+                              </span>
                             ))}
                           </div>
                         </div>
                       )}
 
-                      {/* Per-table breakdown */}
+                      {log.tables_affected?.length > 0 && (
+                        <div className="detail-section">
+                          <h4>Tables Affected</h4>
+                          <div className="file-list">
+                            {log.tables_affected.map(t => (
+                              <span key={t} className="file-tag clean-tag">{TABLE_LABELS[t] || t}</span>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+
                       {log.details?.per_table?.length > 0 && (
                         <div className="detail-section">
                           <h4>Per-Table Breakdown</h4>
                           <div className="tbl-wrap">
                             <table className="tbl compact">
                               <thead>
-                                <tr>
-                                  <th>Table</th>
-                                  <th>Inserted</th>
-                                  <th>Rejected</th>
-                                  <th>Rate</th>
-                                </tr>
+                                <tr><th>Table</th><th>Inserted</th><th>Rejected</th><th>Rate</th></tr>
                               </thead>
                               <tbody>
                                 {log.details.per_table.map((t, i) => {
@@ -280,10 +362,7 @@ export default function Analytics() {
                                       <td className={t.failed > 0 ? 'warn' : ''}>{t.failed || 0}</td>
                                       <td>
                                         <div className="mini-bar-wrap">
-                                          <div className="mini-bar" style={{
-                                            width: `${tPct}%`,
-                                            background: tPct >= 99 ? 'var(--green)' : tPct >= 80 ? 'var(--yellow)' : 'var(--red)',
-                                          }} />
+                                          <div className="mini-bar" style={{ width: `${tPct}%`, background: tPct >= 99 ? 'var(--green)' : tPct >= 80 ? 'var(--yellow)' : 'var(--red)' }} />
                                           <span>{tPct}%</span>
                                         </div>
                                       </td>
@@ -296,24 +375,17 @@ export default function Analytics() {
                         </div>
                       )}
 
-                      {/* Verification details */}
                       {log.details?.tables?.length > 0 && (
                         <div className="detail-section">
                           <h4>Verification Results</h4>
                           <div className="tbl-wrap">
                             <table className="tbl compact">
-                              <thead>
-                                <tr><th>Table</th><th>Accuracy</th><th>Wrong Cells</th></tr>
-                              </thead>
+                              <thead><tr><th>Table</th><th>Accuracy</th><th>Wrong Cells</th></tr></thead>
                               <tbody>
                                 {log.details.tables.map((t, i) => (
                                   <tr key={i}>
                                     <td><strong>{t.label || t.table}</strong></td>
-                                    <td>
-                                      <span className={`accuracy-badge ${t.accuracy >= 99 ? 'high' : t.accuracy >= 90 ? 'med' : 'low'}`}>
-                                        {t.accuracy}%
-                                      </span>
-                                    </td>
+                                    <td><span className={`accuracy-badge ${t.accuracy >= 99 ? 'high' : t.accuracy >= 90 ? 'med' : 'low'}`}>{t.accuracy}%</span></td>
                                     <td className={t.wrong_cells > 0 ? 'warn' : ''}>{t.wrong_cells}</td>
                                   </tr>
                                 ))}
@@ -323,7 +395,6 @@ export default function Analytics() {
                         </div>
                       )}
 
-                      {/* Cross-validation details */}
                       {log.details?.score !== undefined && log.run_type === 'cross_validation' && (
                         <div className="detail-section">
                           <h4>Cross-Validation Summary</h4>
@@ -336,7 +407,6 @@ export default function Analytics() {
                         </div>
                       )}
 
-                      {/* Roundtrip details */}
                       {log.details?.accuracy !== undefined && log.run_type === 'roundtrip' && (
                         <div className="detail-section">
                           <h4>Round-Trip Results</h4>
@@ -361,8 +431,8 @@ export default function Analytics() {
 
 
 /* ── SVG Ring Chart ── */
-function RingChart({ inserted, failed }) {
-  const total = inserted + failed
+function RingChart({ clean, corrupted }) {
+  const total = clean + corrupted
   if (total === 0) {
     return (
       <svg viewBox="0 0 120 120" className="ring-svg">
@@ -372,40 +442,36 @@ function RingChart({ inserted, failed }) {
     )
   }
 
-  const pct = (inserted / total) * 100
+  const pct = (clean / total) * 100
   const circumference = 2 * Math.PI * 50
-  const successLen = (pct / 100) * circumference
-  const failLen = circumference - successLen
+  const cleanLen = (pct / 100) * circumference
+  const corruptLen = circumference - cleanLen
 
   return (
     <svg viewBox="0 0 120 120" className="ring-svg">
-      {/* Background */}
       <circle cx="60" cy="60" r="50" fill="none" stroke="#f3f4f6" strokeWidth="14" />
-      {/* Success arc */}
       <circle
         cx="60" cy="60" r="50" fill="none"
         stroke="#16a34a" strokeWidth="14"
-        strokeDasharray={`${successLen} ${failLen}`}
+        strokeDasharray={`${cleanLen} ${corruptLen}`}
         strokeDashoffset={circumference * 0.25}
         strokeLinecap="round"
         style={{ transition: 'stroke-dasharray 0.6s ease' }}
       />
-      {/* Fail arc */}
-      {failed > 0 && (
+      {corrupted > 0 && (
         <circle
           cx="60" cy="60" r="50" fill="none"
           stroke="#dc2626" strokeWidth="14"
-          strokeDasharray={`${failLen} ${successLen}`}
-          strokeDashoffset={circumference * 0.25 - successLen}
+          strokeDasharray={`${corruptLen} ${cleanLen}`}
+          strokeDashoffset={circumference * 0.25 - cleanLen}
           strokeLinecap="round"
           style={{ transition: 'stroke-dasharray 0.6s ease' }}
         />
       )}
-      {/* Center text */}
       <text x="60" y="55" textAnchor="middle" dominantBaseline="central" className="ring-pct">
         {pct.toFixed(0)}%
       </text>
-      <text x="60" y="72" textAnchor="middle" className="ring-sub">success</text>
+      <text x="60" y="72" textAnchor="middle" className="ring-sub">clean</text>
     </svg>
   )
 }

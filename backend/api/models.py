@@ -495,6 +495,7 @@ class ImportLog(models.Model):
         ('cross_validation', 'Cross-Validation'),
         ('roundtrip', 'Round-Trip Test'),
         ('clinic_harmonization', 'Clinic Harmonization'),
+        ('upload', 'File Upload'),
     ]
     run_type = models.CharField(max_length=30, choices=RUN_TYPES)
     started_at = models.DateTimeField(auto_now_add=True)
