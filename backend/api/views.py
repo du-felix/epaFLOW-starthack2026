@@ -1,12 +1,17 @@
+import csv
+import io
+import json
+import secrets
 import time
 
-from django.http import HttpResponse
+from django.http import HttpResponse, JsonResponse
 from django.utils import timezone
 from rest_framework.decorators import api_view, parser_classes
 from rest_framework.parsers import MultiPartParser
 from rest_framework.response import Response
 
 from .models import (
+    ApiKey,
     CaseData, ImportAcData, ImportDevice1HzMotionData,
     ImportDeviceMotionData, ImportIcd10Data, ImportLabsData,
     ImportLog, ImportMedicationInpatientData, ImportNursingDailyReportsData,
@@ -628,3 +633,77 @@ def save_to_db_view(request):
     )
 
     return Response(result)
+
+
+# ── API Key management ──────────────────────────────────────────────────────
+
+def _auth_api_key(request):
+    """Return True if request carries a valid API key."""
+    key = request.GET.get('api_key') or request.headers.get('Authorization', '').removeprefix('Bearer ').strip()
+    return bool(key and ApiKey.objects.filter(key=key).exists())
+
+
+@api_view(['GET', 'POST'])
+def api_keys_view(request):
+    if request.method == 'POST':
+        body = json.loads(request.body or b'{}')
+        label = body.get('label', '')
+        key = secrets.token_urlsafe(32)
+        obj = ApiKey.objects.create(key=key, label=label)
+        return Response({'id': obj.id, 'key': key, 'label': obj.label, 'created_at': obj.created_at.isoformat()})
+    # GET — list all keys (masked)
+    keys = [
+        {'id': k.id, 'label': k.label, 'key_preview': f'...{k.key[-8:]}', 'created_at': k.created_at.isoformat()}
+        for k in ApiKey.objects.all()
+    ]
+    return Response({'keys': keys})
+
+
+@api_view(['GET'])
+def api_data_view(request, table_name):
+    if not _auth_api_key(request):
+        return Response({'error': 'Invalid or missing API key'}, status=401)
+
+    Model = TABLE_MODEL_MAP.get(table_name)
+    if not Model:
+        return Response({'error': f'Unknown table: {table_name}. Valid: {list(TABLE_MODEL_MAP)}'}, status=404)
+
+    try:
+        limit = min(int(request.GET.get('limit', 1000)), 10000)
+        offset = int(request.GET.get('offset', 0))
+    except ValueError:
+        return Response({'error': 'limit/offset must be integers'}, status=400)
+
+    qs = list(Model.objects.all()[offset: offset + limit].values())
+    total = Model.objects.count()
+
+    fmt = request.GET.get('format', 'json')
+    if fmt == 'csv':
+        buf = io.StringIO()
+        if qs:
+            writer = csv.DictWriter(buf, fieldnames=qs[0].keys())
+            writer.writeheader()
+            writer.writerows(qs)
+        resp = HttpResponse(buf.getvalue(), content_type='text/csv')
+        resp['Content-Disposition'] = f'attachment; filename="{table_name}.csv"'
+        return resp
+
+    return Response({'table': table_name, 'total': total, 'offset': offset, 'count': len(qs), 'rows': qs})
+
+
+@api_view(['GET'])
+def api_catalog_view(request):
+    """GET /api/data/ — list all tables with row counts. No auth required (discovery)."""
+    tables = {}
+    for name, Model in TABLE_MODEL_MAP.items():
+        tables[name] = {
+            'label': TABLE_LABELS.get(name, name),
+            'rows': Model.objects.count(),
+            'endpoint': f'/api/data/{name}/',
+        }
+    return Response({
+        'tables': tables,
+        'usage': 'Pass ?api_key=KEY or Authorization: Bearer KEY header',
+        'formats': ['json', 'csv'],
+        'pagination': '?limit=1000&offset=0 (max 10 000)',
+    })

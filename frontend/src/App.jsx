@@ -7,11 +7,20 @@ import NormalizeFlag from './components/NormalizeFlag'
 import MappingView from './components/MappingView'
 import Validation from './components/Validation'
 import ImportPipeline from './components/ImportPipeline'
+import ApiAccess from './components/ApiAccess'
+import Settings from './components/Settings'
 import { healthCheck } from './api'
 
 function App() {
   const [backendUp, setBackendUp] = useState(null)
   const [activeTab, setActiveTab] = useState('import')
+  const [showSettings, setShowSettings] = useState(false)
+  const [aiEnabled, setAiEnabled] = useState(() => localStorage.getItem('epaccMode') !== 'blazing')
+
+  const toggleAi = (val) => {
+    setAiEnabled(val)
+    localStorage.setItem('epaccMode', val ? 'deep' : 'blazing')
+  }
 
   useEffect(() => {
     healthCheck().then(() => setBackendUp(true)).catch(() => setBackendUp(false))
@@ -109,14 +118,34 @@ function App() {
             </span>
             <span className="nav-label">Analytics</span>
           </button>
+          <button
+            className={`nav-btn ${activeTab === 'api' ? 'active' : ''}`}
+            onClick={() => setActiveTab('api')}
+          >
+            <span className="nav-icon">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5">
+                <path d="M7 16l-4-4 4-4m10 8l4-4-4-4M14 4l-4 16" />
+              </svg>
+            </span>
+            <span className="nav-label">API Access</span>
+          </button>
         </nav>
         <div className="sidebar-bottom">
           <div className="backend-status">
             <span className={`status-dot ${backendUp === true ? 'green' : backendUp === false ? 'red' : 'gray'}`} />
             <span className="status-text">
-              {backendUp === true ? 'Backend connected' : backendUp === false ? 'Backend offline' : 'Connecting...'}
+              {backendUp === true ? 'Connected' : backendUp === false ? 'Offline' : 'Connecting...'}
+            </span>
+            <span className={`st-mode-badge ${aiEnabled ? 'deep' : 'blazing'}`}>
+              {aiEnabled ? '🧠' : '⚡'}
             </span>
           </div>
+          <button className="st-gear-btn" onClick={() => setShowSettings(true)} title="Settings">
+            <svg viewBox="0 0 20 20" fill="currentColor" width="16" height="16">
+              <path fillRule="evenodd" d="M7.84 1.804A1 1 0 018.82 1h2.36a1 1 0 01.98.804l.331 1.652a6.993 6.993 0 011.929 1.115l1.598-.54a1 1 0 011.186.447l1.18 2.044a1 1 0 01-.205 1.251l-1.267 1.113a7.047 7.047 0 010 2.228l1.267 1.113a1 1 0 01.206 1.25l-1.18 2.045a1 1 0 01-1.187.447l-1.598-.54a6.993 6.993 0 01-1.929 1.115l-.33 1.652a1 1 0 01-.98.804H8.82a1 1 0 01-.98-.804l-.331-1.652a6.993 6.993 0 01-1.929-1.115l-1.598.54a1 1 0 01-1.186-.447l-1.18-2.044a1 1 0 01.205-1.251l1.267-1.114a7.05 7.05 0 010-2.227L1.821 7.773a1 1 0 01-.206-1.25l1.18-2.045a1 1 0 011.187-.447l1.598.54A6.993 6.993 0 017.51 3.456l.33-1.652zM10 13a3 3 0 100-6 3 3 0 000 6z" clipRule="evenodd" />
+            </svg>
+            Settings
+          </button>
         </div>
       </aside>
       <main className="content">
@@ -125,9 +154,28 @@ function App() {
         {activeTab === 'mapping' && <MappingView />}
         {activeTab === 'validation' && <Validation />}
         {activeTab === 'pipeline' && <Pipeline />}
-        {activeTab === 'llm' && <LlmInsights />}
+        {activeTab === 'llm' && aiEnabled && <LlmInsights />}
         {activeTab === 'analytics' && <Analytics />}
+        {activeTab === 'api' && <ApiAccess />}
+        {activeTab === 'llm' && !aiEnabled && (
+          <div className="page">
+            <div className="page-top">
+              <h1 className="page-title">LLM Insights</h1>
+            </div>
+            <div className="st-blazing-notice">
+              <span className="st-blazing-icon">⚡</span>
+              <div>
+                <strong>Blazing mode is active</strong>
+                <p>AI features are disabled. Switch to <strong>Deep</strong> mode in Settings to enable LLM insights.</p>
+              </div>
+              <button className="btn primary small" onClick={() => setShowSettings(true)}>Open Settings</button>
+            </div>
+          </div>
+        )}
       </main>
+      {showSettings && (
+        <Settings aiEnabled={aiEnabled} onToggleAi={toggleAi} onClose={() => setShowSettings(false)} />
+      )}
     </div>
   )
 }

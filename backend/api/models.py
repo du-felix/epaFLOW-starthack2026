@@ -513,6 +513,17 @@ class ImportLog(models.Model):
         ordering = ['-started_at']
 
 
+class ApiKey(models.Model):
+    """API keys for external read access to the harmonized database."""
+    key = models.CharField(max_length=64, unique=True)
+    label = models.CharField(max_length=128, blank=True, default='')
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        db_table = 'api_key'
+        ordering = ['-created_at']
+
+
 class DataImportJob(models.Model):
     """Tracks file upload and ingestion jobs."""
     STATUS_CHOICES = [

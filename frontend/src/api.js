@@ -152,3 +152,19 @@ export function exportSqliteUrl(sessionId, clinicName = null) {
   }
   return `${API_URL}/export-sqlite/${sessionId}/`
 }
+
+export async function listApiKeys() {
+  return request('/keys/')
+}
+
+export async function generateApiKey(label = '') {
+  return request('/keys/', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ label }),
+  })
+}
+
+export function dataEndpointUrl(tableName, apiKey, format = 'json') {
+  return `${API_URL}/data/${tableName}/?api_key=${apiKey}&format=${format}`
+}
