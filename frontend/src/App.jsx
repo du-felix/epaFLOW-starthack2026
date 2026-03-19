@@ -2,15 +2,16 @@ import { useState, useEffect } from 'react'
 import './App.css'
 import Pipeline from './components/Pipeline'
 import Analytics from './components/Analytics'
-import LlmInsights from './components/LlmInsights'
 import NormalizeFlag from './components/NormalizeFlag'
 import MappingView from './components/MappingView'
 import Validation from './components/Validation'
 import ImportPipeline from './components/ImportPipeline'
 import ApiAccess from './components/ApiAccess'
+import AiIntegration from './components/AiIntegration'
 import Settings from './components/Settings'
 import DbViewer from './components/DbViewer'
 import ErrorLogViewer from './components/ErrorLogViewer'
+import ChatWidget from './components/ChatWidget'
 import { healthCheck } from './api'
 
 function App() {
@@ -37,6 +38,7 @@ function App() {
             <span className="logo-mark">epa</span><span className="logo-accent">CC</span>
           </div>
           <div className="logo-sub">Smart Health Data Mapping</div>
+          <div className="logo-team">by team unicorn</div>
         </div>
         <nav className="nav">
           <div className="nav-section-label">Workflow</div>
@@ -111,17 +113,6 @@ function App() {
             <span className="nav-label">Pipeline &amp; Tests</span>
           </button>
           <button
-            className={`nav-btn ${activeTab === 'llm' ? 'active' : ''}`}
-            onClick={() => setActiveTab('llm')}
-          >
-            <span className="nav-icon">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5">
-                <path d="M9.813 15.904L9 18.75l-.813-2.846a4.5 4.5 0 00-3.09-3.09L2.25 12l2.846-.813a4.5 4.5 0 003.09-3.09L9 5.25l.813 2.846a4.5 4.5 0 003.09 3.09L15.75 12l-2.846.813a4.5 4.5 0 00-3.09 3.09zM18.259 8.715L18 9.75l-.259-1.035a3.375 3.375 0 00-2.455-2.456L14.25 6l1.036-.259a3.375 3.375 0 002.455-2.456L18 2.25l.259 1.035a3.375 3.375 0 002.455 2.456L21.75 6l-1.036.259a3.375 3.375 0 00-2.455 2.456zM16.894 20.567L16.5 21.75l-.394-1.183a2.25 2.25 0 00-1.423-1.423L13.5 18.75l1.183-.394a2.25 2.25 0 001.423-1.423l.394-1.183.394 1.183a2.25 2.25 0 001.423 1.423l1.183.394-1.183.394a2.25 2.25 0 00-1.423 1.423z" />
-              </svg>
-            </span>
-            <span className="nav-label">LLM Insights</span>
-          </button>
-          <button
             className={`nav-btn ${activeTab === 'analytics' ? 'active' : ''}`}
             onClick={() => setActiveTab('analytics')}
           >
@@ -143,6 +134,17 @@ function App() {
               </svg>
             </span>
             <span className="nav-label">API Access</span>
+          </button>
+          <button
+            className={`nav-btn ${activeTab === 'ai' ? 'active' : ''}`}
+            onClick={() => setActiveTab('ai')}
+          >
+            <span className="nav-icon">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5">
+                <path d="M8.25 3v1.5M4.5 8.25H3m18 0h-1.5M4.5 12H3m18 0h-1.5m-15 3.75H3m18 0h-1.5M8.25 19.5V21M12 3v1.5m0 15V21m3.75-18v1.5m0 15V21m-9-1.5h10.5a2.25 2.25 0 002.25-2.25V6.75a2.25 2.25 0 00-2.25-2.25H6.75A2.25 2.25 0 004.5 6.75v10.5a2.25 2.25 0 002.25 2.25zm.75-12h9v9h-9v-9z" />
+              </svg>
+            </span>
+            <span className="nav-label">AI Integration</span>
           </button>
           <button
             className={`nav-btn ${activeTab === 'errors' ? 'active' : ''}`}
@@ -183,27 +185,13 @@ function App() {
         {activeTab === 'mapping' && <MappingView />}
         {activeTab === 'validation' && <Validation />}
         {activeTab === 'pipeline' && <Pipeline />}
-        {activeTab === 'llm' && aiEnabled && <LlmInsights />}
+        {activeTab === 'ai' && <AiIntegration />}
         {activeTab === 'analytics' && <Analytics />}
         {activeTab === 'api' && <ApiAccess />}
         {activeTab === 'db' && <DbViewer />}
         {activeTab === 'errors' && <ErrorLogViewer onCountChange={setErrorCount} />}
-        {activeTab === 'llm' && !aiEnabled && (
-          <div className="page">
-            <div className="page-top">
-              <h1 className="page-title">LLM Insights</h1>
-            </div>
-            <div className="st-blazing-notice">
-              <span className="st-blazing-icon">⚡</span>
-              <div>
-                <strong>Blazing mode is active</strong>
-                <p>AI features are disabled. Switch to <strong>Deep</strong> mode in Settings to enable LLM insights.</p>
-              </div>
-              <button className="btn primary small" onClick={() => setShowSettings(true)}>Open Settings</button>
-            </div>
-          </div>
-        )}
       </main>
+      <ChatWidget />
       {showSettings && (
         <Settings aiEnabled={aiEnabled} onToggleAi={toggleAi} onClose={() => setShowSettings(false)} />
       )}

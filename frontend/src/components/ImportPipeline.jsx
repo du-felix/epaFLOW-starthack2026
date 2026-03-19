@@ -99,6 +99,9 @@ export default function ImportPipeline() {
   const [page, setPage] = useState(0)
   const pageSize = 50
 
+  // Pipeline mode — which rows flow to mapping & export
+  const [pipelineMode, setPipelineMode] = useState('clean') // 'clean' | 'all'
+
   // Mapping step
   const [mappingViewTab, setMappingViewTab] = useState('mapping') // 'mapping' | 'data'
   const [mappingEdits, setMappingEdits] = useState({})
@@ -144,8 +147,13 @@ export default function ImportPipeline() {
   }, [])
 
   const tableData = session?.tables?.[activeTable]
-  const allRows = tableData?.rows || []
   const stats = tableData?.stats || {}
+
+  // Pre-filter rows based on pipelineMode choice made at end of step 1
+  const allRows = useMemo(() => {
+    const rows = tableData?.rows || []
+    return pipelineMode === 'clean' ? rows.filter(r => r.is_clean) : rows
+  }, [tableData, pipelineMode])
 
   const fields = useMemo(() => {
     if (!allRows.length) return []
@@ -255,7 +263,7 @@ export default function ImportPipeline() {
     setDbSaving(true)
     setDbSaveResult(null)
     try {
-      const res = await saveToDb({ sessionId: session.session_id })
+      const res = await saveToDb({ sessionId: session.session_id, cleanOnly: pipelineMode === 'clean' })
       setDbSaveResult(res)
     } catch (e) {
       setError(e.message)
@@ -266,7 +274,8 @@ export default function ImportPipeline() {
   const reset = () => {
     setStep(0); setSession(null); setActiveTable(null)
     setPendingEdits({}); setMappingEdits({}); setDbSaveResult(null); setError('')
-    setSortField(null); setViewMode('all'); setFilterSeverity(''); setPage(0); setMappingViewTab('mapping')
+    setSortField(null); setViewMode('all'); setFilterSeverity(''); setPage(0)
+    setMappingViewTab('mapping'); setPipelineMode('clean')
   }
 
   const totalClean = useMemo(() =>
@@ -275,6 +284,9 @@ export default function ImportPipeline() {
   const totalCorrupted = useMemo(() =>
     session ? Object.values(session.tables).reduce((s, t) => s + (t.stats.error_rows || 0), 0) : 0,
     [session])
+
+  // Rows actually flowing through the pipeline based on pipelineMode
+  const pipelineRowCount = pipelineMode === 'clean' ? totalClean : totalClean + totalCorrupted
 
   return (
     <div className="page">
@@ -494,11 +506,36 @@ export default function ImportPipeline() {
             </div>
           )}
 
+          <div className="ip-mode-select">
+            <p className="ip-mode-label">Which rows should proceed to mapping?</p>
+            <div className="ip-mode-btns">
+              <button
+                className="ip-mode-btn clean"
+                onClick={() => { setPipelineMode('clean'); setViewMode('all'); setStep(2); setPage(0) }}
+              >
+                <span className="ip-mode-icon">✓</span>
+                <span className="ip-mode-text">
+                  <strong>Clean rows only</strong>
+                  <small>{stats.clean_rows ?? 0} rows pass normalization</small>
+                </span>
+                <span className="ip-mode-arrow">→</span>
+              </button>
+              <button
+                className="ip-mode-btn all"
+                onClick={() => { setPipelineMode('all'); setViewMode('all'); setStep(2); setPage(0) }}
+              >
+                <span className="ip-mode-icon">⊕</span>
+                <span className="ip-mode-text">
+                  <strong>All rows (clean + corrupted)</strong>
+                  <small>{stats.total_rows ?? 0} total rows including {stats.error_rows ?? 0} corrupt</small>
+                </span>
+                <span className="ip-mode-arrow">→</span>
+              </button>
+            </div>
+          </div>
+
           <div className="ip-nav-bar">
             <button className="btn outline" onClick={reset}>Start Over</button>
-            <button className="btn primary" onClick={() => { setStep(2); setPage(0) }}>
-              Continue to Mapping →
-            </button>
           </div>
         </div>
       )}
@@ -506,6 +543,12 @@ export default function ImportPipeline() {
       {/* Step 2: Column Mapping */}
       {step === 2 && session && (
         <div className="ip-step-content">
+          <div className={`ip-mode-banner ${pipelineMode}`}>
+            {pipelineMode === 'clean'
+              ? `✓ Mapping clean rows only — ${pipelineRowCount.toLocaleString()} rows selected`
+              : `⊕ Mapping all rows (clean + corrupted) — ${pipelineRowCount.toLocaleString()} rows selected`}
+            <button className="ip-mode-change" onClick={() => setStep(1)}>Change</button>
+          </div>
           <div className="nf-table-tabs">
             {Object.entries(session.tables).map(([tname]) => (
               <button
@@ -674,6 +717,11 @@ export default function ImportPipeline() {
       {/* Step 3: Export */}
       {step === 3 && session && (
         <div className="ip-step-content">
+          <div className={`ip-mode-banner ${pipelineMode}`}>
+            {pipelineMode === 'clean'
+              ? `✓ Exporting clean rows only — ${pipelineRowCount.toLocaleString()} rows`
+              : `⊕ Exporting all rows (clean + corrupted) — ${pipelineRowCount.toLocaleString()} rows`}
+          </div>
           <div className="ip-export-summary">
             <div className="ip-export-stat green">
               <span className="ip-export-stat-val">{totalClean}</span>

@@ -240,12 +240,31 @@ def import_logs(request):
 @api_view(['GET'])
 def llm_status(request):
     """Check if local LLM (Ollama) is available."""
-    from .ingestion.llm_service import is_available, _get_model
-    available = is_available()
+    from .ingestion.llm_service import get_installed_models
+    models = get_installed_models()
+    available = len(models) > 0
     return Response({
         'available': available,
-        'model': _get_model() if available else None,
+        'model': models[0] if available else None,
+        'models': models,
     })
+
+
+@api_view(['POST'])
+def llm_chat(request):
+    """Proxy a chat conversation to the local Ollama instance."""
+    from .ingestion.llm_service import chat_with_model
+    messages = request.data.get('messages', [])
+    model = request.data.get('model') or None
+    if not messages:
+        return Response({'error': 'No messages provided'}, status=400)
+    reply = chat_with_model(messages, model=model)
+    if reply is None:
+        return Response(
+            {'error': 'Ollama not available. Make sure it is running and a model is installed.'},
+            status=503,
+        )
+    return Response({'reply': reply})
 
 
 @api_view(['POST'])
