@@ -35,7 +35,7 @@ MONTH_MAP = {
     'okt': '10', 'dezember': '12', 'dez': '12'
 }
 
-SPECIAL_CHARS_RE = re.compile(r'[$^@#ß%&*üöä]+$')
+SPECIAL_CHARS_RE = re.compile(r'[$^@#ß%&*üöä§]+$')
 
 
 def is_null(v):
