@@ -5,13 +5,14 @@ import pandas as pd
 
 NULL_STRINGS = frozenset({
     '', 'nan', 'none', 'null', 'missing', 'unknown', 'unknow',
-    'n/a', 'na', '-', '--', '?', ' ',
+    'n/a', 'na', '-', '--', '?', ' ','nichts','unbekannt','fehlt',
+    'nix','nichts','leer','fehlend','nul',
 })
 
 GENDER_MAP = {
-    'm': 'M', 'male': 'M', 'männlich': 'M', 'maennlich': 'M',
-    'f': 'F', 'female': 'F', 'weiblich': 'F',
-    'd': 'D', 'diverse': 'D', 'divers': 'D',
+    'm': 'M', 'male': 'M', 'männlich': 'M', 'maennlich': 'M', 'mann' : 'M',
+    'f': 'F', 'female': 'F', 'weiblich': 'F', 'w' : 'F', 'fem' : 'F', 'frau' : 'F', 'fem' : 'F',
+    'd': 'D', 'diverse': 'D', 'divers': 'D', 'nonbinary' : 'D', 'nb' :'D', 'nicht-binär' : 'D', 'nichtbinär' : 'D', 'nicht-binaer' : 'D', 'nichtbinaer' : 'D',
 }
 
 FLAG_NORMALIZE = {'HH': 'H', 'LL': 'L'}
