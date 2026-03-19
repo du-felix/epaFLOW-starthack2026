@@ -9,6 +9,7 @@ urlpatterns = [
     path('stats/', views.db_stats),
     path('cross-validate/', views.run_cross_validation),
     path('roundtrip/', views.run_roundtrip_test),
+    path('import-logs/', views.import_logs),
     path('accuracy-test/', views.run_accuracy_test),
     path('clinic-harmonize/', views.run_clinic_harmonization),
     path('llm/status/', views.llm_status),
@@ -29,4 +30,6 @@ urlpatterns = [
     path('update-mapping/', views.update_mapping_view),
     path('export-mapped/<str:session_id>/<str:table_name>/', views.export_mapped),
     path('fields/<str:table_name>/', views.available_fields_view),
+    path('save-to-db/', views.save_to_db_view),
+    path('export-sqlite/<str:session_id>/', views.export_sqlite_view),
 ]

@@ -487,6 +487,32 @@ class ImportNursingDailyReportsData(models.Model):
         db_table = 'import_nursing_daily_reports_data'
 
 
+class ImportLog(models.Model):
+    """Persistent log of every pipeline/harmonization run for the analytics dashboard."""
+    RUN_TYPES = [
+        ('pipeline', 'Error Pipeline'),
+        ('verification', 'Verification'),
+        ('cross_validation', 'Cross-Validation'),
+        ('roundtrip', 'Round-Trip Test'),
+        ('clinic_harmonization', 'Clinic Harmonization'),
+        ('upload', 'File Upload'),
+    ]
+    run_type = models.CharField(max_length=30, choices=RUN_TYPES)
+    started_at = models.DateTimeField(auto_now_add=True)
+    duration_ms = models.IntegerField(default=0)
+    rows_inserted = models.IntegerField(default=0)
+    rows_failed = models.IntegerField(default=0)
+    files_processed = models.IntegerField(default=0)
+    tables_affected = models.JSONField(default=list, blank=True)
+    clinic_breakdown = models.JSONField(default=dict, blank=True)
+    details = models.JSONField(default=dict, blank=True)
+    status = models.CharField(max_length=20, default='ok')
+
+    class Meta:
+        db_table = 'import_log'
+        ordering = ['-started_at']
+
+
 class DataImportJob(models.Model):
     """Tracks file upload and ingestion jobs."""
     STATUS_CHOICES = [

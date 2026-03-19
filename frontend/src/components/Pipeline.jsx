@@ -1,5 +1,5 @@
-import { useState } from 'react'
-import { runPipeline, runVerification, runCrossValidation, runRoundtripTest, runClinicHarmonization, runAccuracyTest } from '../api'
+import { useState, useEffect } from 'react'
+import { runPipeline, runVerification, runCrossValidation, runRoundtripTest, runClinicHarmonization, runAccuracyTest, getImportLogs } from '../api'
 
 const TABLE_LABELS = {
   import_labs_data: 'Lab Results',
@@ -89,6 +89,14 @@ export default function Pipeline() {
   const [atExpanded, setAtExpanded] = useState(null)
   const [atFieldExpanded, setAtFieldExpanded] = useState(null)
 
+  const [recentLogs, setRecentLogs] = useState([])
+
+  // Load recent logs on mount and after any run completes
+  const refreshLogs = () => {
+    getImportLogs().then(res => setRecentLogs(res.logs?.slice(0, 5) || [])).catch(() => {})
+  }
+  useEffect(() => { refreshLogs() }, [])
+
   const handleRun = async () => {
     setRunning(true)
     setError('')
@@ -100,6 +108,7 @@ export default function Pipeline() {
       setError(e.message)
     }
     setRunning(false)
+    refreshLogs()
   }
 
   const handleVerify = async () => {
@@ -113,6 +122,7 @@ export default function Pipeline() {
       setVerifyError(e.message)
     }
     setVerifying(false)
+    refreshLogs()
   }
 
   const handleCrossValidate = async () => {
@@ -126,6 +136,7 @@ export default function Pipeline() {
       setCvError(e.message)
     }
     setValidating(false)
+    refreshLogs()
   }
 
   const handleRoundtrip = async () => {
@@ -139,6 +150,7 @@ export default function Pipeline() {
       setRtError(e.message)
     }
     setRtRunning(false)
+    refreshLogs()
   }
 
   const handleClinicHarmonize = async () => {
@@ -152,6 +164,7 @@ export default function Pipeline() {
       setChError(e.message)
     }
     setChRunning(false)
+    refreshLogs()
   }
 
   const handleAccuracyTest = async () => {
@@ -165,6 +178,7 @@ export default function Pipeline() {
       setAtError(e.message)
     }
     setAtRunning(false)
+    refreshLogs()
   }
 
   const tables = result?.tables || {}
@@ -404,7 +418,7 @@ export default function Pipeline() {
                                         <div key={i} className="mismatch-line">
                                           <span className="mismatch-key">{m.key}:</span>
                                           <span className="val-expected">{m.expected || '\u2205'}</span>
-                                          <span className="arrow">\u2192</span>
+                                          <span className="arrow">{'\u2192'}</span>
                                           <span className="val-got">{m.got || '\u2205'}</span>
                                         </div>
                                       ))}
@@ -591,7 +605,7 @@ export default function Pipeline() {
                         <div className="card-title-row">
                           <h3>{t.label}</h3>
                           <span className="card-meta">
-                            {t.clean_rows} clean \u2192 {t.corrupted_rows} corrupted \u2192 {t.db_rows} recovered
+                            {t.clean_rows} clean {'\u2192'} {t.corrupted_rows} corrupted {'\u2192'} {t.db_rows} recovered
                           </span>
                         </div>
                         <div className="card-badges">
@@ -791,7 +805,7 @@ export default function Pipeline() {
                                               {Object.entries(f.confidence_breakdown.columns || {}).map(([col, score]) => (
                                                 <tr key={col}>
                                                   <td><code>{col}</code></td>
-                                                  <td><code>{f.column_mapping?.[col] || '—'}</code></td>
+                                                  <td><code>{f.column_mapping?.[col] || '\u2014'}</code></td>
                                                   <td style={{ fontWeight: 600, fontVariantNumeric: 'tabular-nums' }}>{score.toFixed(2)}</td>
                                                   <td>
                                                     <div className="mini-bar-wrap">
@@ -958,7 +972,7 @@ export default function Pipeline() {
                       <div className="cv-check-right">
                         <span className="at-stat">{t.overall_accuracy}% accuracy</span>
                         <span className="at-stat-dim">{t.matched_keys}/{t.clean_rows} keys recovered</span>
-                        <span className="cv-toggle">{atExpanded === i ? '−' : '+'}</span>
+                        <span className="cv-toggle">{atExpanded === i ? '\u2212' : '+'}</span>
                       </div>
                     </div>
 
@@ -1049,6 +1063,35 @@ export default function Pipeline() {
           )}
         </div>
       )}
+
+      {/* ── Recent Imports Log ── */}
+      {recentLogs.length > 0 && (
+        <div className="recent-imports">
+          <h2>Recent Imports</h2>
+          <div className="recent-list">
+            {recentLogs.map(log => {
+              const dateStr = new Date(log.started_at).toLocaleString()
+              return (
+                <div key={log.id} className="recent-item">
+                  <span className="log-type-dot" style={{ background: {
+                    pipeline: '#2563eb', verification: '#16a34a',
+                    cross_validation: '#ca8a04', roundtrip: '#7c3aed',
+                  }[log.run_type] || '#6b7280' }} />
+                  <span className="recent-type">{log.run_type_label}</span>
+                  <span className="recent-date">{dateStr}</span>
+                  <span className="recent-stats">
+                    {log.rows_inserted > 0 && <span className="badge ok">{log.rows_inserted.toLocaleString()} rows</span>}
+                    {log.rows_failed > 0 && <span className="badge failed">{log.rows_failed} rejected</span>}
+                    <span className={`badge ${log.status === 'ok' ? 'ok' : 'warn'}`}>
+                      {log.status === 'ok' ? 'Success' : 'Warning'}
+                    </span>
+                  </span>
+                </div>
+              )
+            })}
+          </div>
+        </div>
+      )}
     </div>
   )
 }
@@ -1071,6 +1114,27 @@ function AccuracyBar({ pct, label }) {
         <div className="accuracy-fill" style={{ width: `${pct}%` }} />
       </div>
       <span className="accuracy-label">{label}</span>
+    </div>
+  )
+}
+
+function MiniTable({ rows, cols, variant }) {
+  if (!rows?.length) return null
+  const columns = cols || Object.keys(rows[0])
+  return (
+    <div className="tbl-wrap">
+      <table className={`tbl ${variant === 'error' ? 'tbl-error' : ''}`}>
+        <thead>
+          <tr>{columns.map(k => <th key={k}>{k}</th>)}</tr>
+        </thead>
+        <tbody>
+          {rows.map((row, i) => (
+            <tr key={i}>
+              {columns.map((k, j) => <td key={j}>{row[k] ?? ''}</td>)}
+            </tr>
+          ))}
+        </tbody>
+      </table>
     </div>
   )
 }

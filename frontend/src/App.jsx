@@ -1,15 +1,17 @@
 import { useState, useEffect } from 'react'
 import './App.css'
 import Pipeline from './components/Pipeline'
+import Analytics from './components/Analytics'
 import LlmInsights from './components/LlmInsights'
 import NormalizeFlag from './components/NormalizeFlag'
 import MappingView from './components/MappingView'
 import Validation from './components/Validation'
+import ImportPipeline from './components/ImportPipeline'
 import { healthCheck } from './api'
 
 function App() {
   const [backendUp, setBackendUp] = useState(null)
-  const [activeTab, setActiveTab] = useState('normalize')
+  const [activeTab, setActiveTab] = useState('import')
 
   useEffect(() => {
     healthCheck().then(() => setBackendUp(true)).catch(() => setBackendUp(false))
@@ -26,6 +28,17 @@ function App() {
         </div>
         <nav className="nav">
           <div className="nav-section-label">Workflow</div>
+          <button
+            className={`nav-btn ${activeTab === 'import' ? 'active' : ''}`}
+            onClick={() => setActiveTab('import')}
+          >
+            <span className="nav-icon">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5">
+                <path d="M3 16.5v2.25A2.25 2.25 0 005.25 21h13.5A2.25 2.25 0 0021 18.75V16.5M16.5 12L12 16.5m0 0L7.5 12m4.5 4.5V3" />
+              </svg>
+            </span>
+            <span className="nav-label">Import Pipeline</span>
+          </button>
           <button
             className={`nav-btn ${activeTab === 'normalize' ? 'active' : ''}`}
             onClick={() => setActiveTab('normalize')}
@@ -84,6 +97,18 @@ function App() {
             </span>
             <span className="nav-label">LLM Insights</span>
           </button>
+          <button
+            className={`nav-btn ${activeTab === 'analytics' ? 'active' : ''}`}
+            onClick={() => setActiveTab('analytics')}
+          >
+            <span className="nav-icon">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                <path d="M3 3v18h18" />
+                <path d="M7 16l4-8 4 4 4-6" />
+              </svg>
+            </span>
+            <span className="nav-label">Analytics</span>
+          </button>
         </nav>
         <div className="sidebar-bottom">
           <div className="backend-status">
@@ -95,11 +120,13 @@ function App() {
         </div>
       </aside>
       <main className="content">
+        {activeTab === 'import' && <ImportPipeline />}
         {activeTab === 'normalize' && <NormalizeFlag />}
         {activeTab === 'mapping' && <MappingView />}
         {activeTab === 'validation' && <Validation />}
         {activeTab === 'pipeline' && <Pipeline />}
         {activeTab === 'llm' && <LlmInsights />}
+        {activeTab === 'analytics' && <Analytics />}
       </main>
     </div>
   )

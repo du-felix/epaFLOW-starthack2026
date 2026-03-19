@@ -1585,3 +1585,405 @@ def get_available_fields(table_name):
     if not config:
         return []
     return sorted(config.get('aliases', {}).values())
+
+
+# ---------------------------------------------------------------------------
+# Save session to database
+# ---------------------------------------------------------------------------
+
+def save_session_to_db(session_id, clean_only=True):
+    """Persist normalized session data into Django model tables.
+
+    Args:
+        session_id: the session UUID
+        clean_only: if True, only save rows with is_clean=True
+
+    Returns dict with per-table insert counts and totals, or error dict.
+    """
+    from api.models import (
+        ImportAcData, ImportLabsData, ImportIcd10Data,
+        ImportDeviceMotionData, ImportDevice1HzMotionData,
+        ImportMedicationInpatientData, ImportNursingDailyReportsData,
+    )
+
+    MODEL_MAP = {
+        'import_ac_data': ImportAcData,
+        'import_labs_data': ImportLabsData,
+        'import_icd10_data': ImportIcd10Data,
+        'import_device_motion_data': ImportDeviceMotionData,
+        'import_device_1hz_motion_data': ImportDevice1HzMotionData,
+        'import_medication_inpatient_data': ImportMedicationInpatientData,
+        'import_nursing_daily_reports_data': ImportNursingDailyReportsData,
+    }
+
+    session = _sessions.get(session_id)
+    if not session:
+        return {'error': 'Session not found'}
+
+    results = {}
+    total_inserted = 0
+    total_failed = 0
+    tables_affected = []
+    clinic_breakdown = {}
+
+    for table_name, table_data in session['tables'].items():
+        Model = MODEL_MAP.get(table_name)
+        if not Model:
+            logger.warning('No model for table %s, skipping', table_name)
+            continue
+
+        # Get valid model field names
+        model_fields = {
+            f.name for f in Model._meta.get_fields()
+            if hasattr(f, 'column') and f.name != 'id'
+        }
+
+        rows = table_data['rows']
+        if clean_only:
+            rows = [r for r in rows if r['is_clean']]
+
+        objects = []
+        failed = 0
+        for row in rows:
+            kwargs = {}
+            for field, value in row['normalized'].items():
+                if field not in model_fields:
+                    continue
+                if value is None or (isinstance(value, str) and not value.strip()):
+                    # Skip empty values — model defaults handle them
+                    continue
+                kwargs[field] = value
+
+            # Add source_clinic if available
+            clinic = row.get('clinic')
+            if clinic and 'source_clinic' in model_fields:
+                kwargs['source_clinic'] = clinic
+
+            try:
+                objects.append(Model(**kwargs))
+            except Exception as e:
+                logger.warning('Failed to create %s object: %s', table_name, e)
+                failed += 1
+
+            # Track clinic breakdown
+            if clinic:
+                if clinic not in clinic_breakdown:
+                    clinic_breakdown[clinic] = {'inserted': 0, 'failed': 0, 'tables': set()}
+                clinic_breakdown[clinic]['tables'].add(table_name)
+
+        # Bulk create
+        try:
+            created = Model.objects.bulk_create(objects)
+            inserted = len(created)
+        except Exception as e:
+            logger.error('bulk_create failed for %s: %s', table_name, e)
+            # Fall back to one-by-one
+            inserted = 0
+            for obj in objects:
+                try:
+                    obj.save()
+                    inserted += 1
+                except Exception:
+                    failed += 1
+
+        total_inserted += inserted
+        total_failed += failed
+        tables_affected.append(table_name)
+
+        # Update clinic breakdown counts
+        for row in rows[:inserted]:
+            clinic = row.get('clinic')
+            if clinic and clinic in clinic_breakdown:
+                clinic_breakdown[clinic]['inserted'] += 1
+
+        results[table_name] = {
+            'inserted': inserted,
+            'failed': failed,
+            'total_rows': len(table_data['rows']),
+            'clean_rows': sum(1 for r in table_data['rows'] if r['is_clean']),
+        }
+
+    # Serialize clinic_breakdown sets to lists
+    for c in clinic_breakdown:
+        clinic_breakdown[c]['tables'] = sorted(clinic_breakdown[c]['tables'])
+
+    # Compute overall clean/corrupted counts
+    total_rows_all = sum(
+        len(table_data['rows']) for table_data in session['tables'].values()
+    )
+    total_clean_all = sum(
+        sum(1 for r in table_data['rows'] if r['is_clean'])
+        for table_data in session['tables'].values()
+    )
+
+    return {
+        'tables': results,
+        'total_inserted': total_inserted,
+        'total_failed': total_failed,
+        'total_rows': total_rows_all,
+        'total_clean': total_clean_all,
+        'total_corrupted': total_rows_all - total_clean_all,
+        'tables_affected': tables_affected,
+        'clinic_breakdown': clinic_breakdown,
+        'files': [f for f in session.get('files', []) if f.get('status') == 'ok'],
+    }
+
+
+# ---------------------------------------------------------------------------
+# SQLite export with target schema
+# ---------------------------------------------------------------------------
+
+# Mapping: session table name → target SQL table name
+_SESSION_TO_SQL_TABLE = {
+    'import_ac_data': 'tbImportAcData',
+    'import_labs_data': 'tbImportLabsData',
+    'import_icd10_data': 'tbImportIcd10Data',
+    'import_device_motion_data': 'tbImportDeviceMotionData',
+    'import_device_1hz_motion_data': 'tbImportDevice1HzMotionData',
+    'import_medication_inpatient_data': 'tbImportMedicationInpatientData',
+    'import_nursing_daily_reports_data': 'tbImportNursingDailyReportsData',
+}
+
+
+def _sql_col_to_field(col_name):
+    """Convert SQL column name (e.g. coCaseId) to Django field (case_id).
+
+    Handles epaAC codes like E0I001, E2I222 which must NOT get underscores.
+    """
+    name = col_name
+    # Strip co/cp prefix (sometimes followed by lowercase in SQL typos)
+    if len(name) > 2 and name[:2] in ('co', 'cp'):
+        # Always strip if it's a known table prefix (co/cp + something)
+        # Exception: don't strip if the whole word is just 'co' or 'cp'
+        name = name[2:]
+
+    # Check if it's an epaAC item code (E0I..., E2I..., E3I...)
+    if re.match(r'^E\d+I\d+', name):
+        return name.lower()
+
+    # CamelCase → snake_case (only for non-epaAC fields)
+    name = re.sub(r'([a-z0-9])([A-Z])', r'\1_\2', name)
+    return name.lower()
+
+
+def _parse_sql_schema(sql_text):
+    """Parse SQL Server CREATE TABLE statements into table definitions.
+
+    Returns {table_name: [(col_name, sqlite_type, is_pk), ...]}.
+    """
+    tables = {}
+    current_table = None
+    columns = []
+
+    for line in sql_text.split('\n'):
+        line = line.strip()
+
+        # Table start
+        m = re.match(r'create\s+table\s+(\w+)', line, re.I)
+        if m:
+            if current_table and columns:
+                tables[current_table] = columns
+            current_table = m.group(1)
+            columns = []
+            continue
+
+        # Skip non-column lines
+        if not current_table or line in ('(', ')') or not line:
+            continue
+        if line.lower().startswith('go'):
+            if current_table and columns:
+                tables[current_table] = columns
+            current_table = None
+            columns = []
+            continue
+        if line.lower().startswith('constraint') or line.lower().startswith('/*'):
+            continue
+
+        # Parse column definition
+        parts = line.rstrip(',').split()
+        if len(parts) < 2:
+            continue
+        col_name = parts[0]
+        if col_name.lower() == 'constraint':
+            continue
+
+        col_type_raw = parts[1].lower()
+
+        # Determine SQLite type
+        if 'int' in col_type_raw:
+            sqlite_type = 'INTEGER'
+        elif 'numeric' in col_type_raw or 'decimal' in col_type_raw:
+            sqlite_type = 'REAL'
+        elif 'datetime' in col_type_raw:
+            sqlite_type = 'TEXT'
+        else:
+            sqlite_type = 'TEXT'
+
+        is_pk = 'identity' in ' '.join(parts[2:]).lower()
+        columns.append((col_name, sqlite_type, is_pk))
+
+    if current_table and columns:
+        tables[current_table] = columns
+
+    return tables
+
+
+def export_session_sqlite(session_id):
+    """Export session data as a SQLite3 file matching the target epaCC schema.
+
+    Creates all 8 target tables with exact column names from
+    CreateImportTables.sql, populates with clean rows.
+
+    Returns (bytes, filename) or (None, error_message).
+    """
+    import sqlite3
+    import tempfile
+
+    session = _sessions.get(session_id)
+    if not session:
+        return None, 'Session not found'
+
+    # Read the target SQL schema
+    schema_path = os.path.join(
+        os.path.dirname(__file__), '..', '..', '..',
+        'source', 'DB', 'CreateImportTables.sql',
+    )
+    if not os.path.exists(schema_path):
+        # Try alternate location
+        schema_path = os.path.join(
+            os.path.dirname(__file__), '..', '..', '..',
+            'epaCC-START-Hack-2026', 'DB', 'CreateImportTables.sql',
+        )
+    if not os.path.exists(schema_path):
+        return None, 'Target SQL schema file not found'
+
+    with open(schema_path, 'r', encoding='utf-8-sig') as f:
+        sql_text = f.read()
+
+    schema = _parse_sql_schema(sql_text)
+    if not schema:
+        return None, 'Could not parse SQL schema'
+
+    # Create temp SQLite database
+    tmp = tempfile.NamedTemporaryFile(suffix='.sqlite3', delete=False)
+    tmp.close()
+    tmp_path = tmp.name
+
+    try:
+        conn = sqlite3.connect(tmp_path)
+        cur = conn.cursor()
+
+        # Create all target tables
+        for tbl_name, columns in schema.items():
+            col_defs = []
+            for col_name, col_type, is_pk in columns:
+                if is_pk:
+                    col_defs.append(
+                        f'"{col_name}" {col_type} PRIMARY KEY AUTOINCREMENT'
+                    )
+                else:
+                    col_defs.append(f'"{col_name}" {col_type}')
+            ddl = f'CREATE TABLE "{tbl_name}" ({", ".join(col_defs)})'
+            cur.execute(ddl)
+
+        # Build field→sql_column mapping per table
+        # and insert data from session
+        for session_tbl, sql_tbl in _SESSION_TO_SQL_TABLE.items():
+            if session_tbl not in session['tables']:
+                continue
+            if sql_tbl not in schema:
+                continue
+
+            columns = schema[sql_tbl]
+            # Build mapping: django_field → sql_col_name
+            field_to_sql = {}
+            for col_name, _, is_pk in columns:
+                if is_pk:
+                    continue  # auto-increment PK
+                django_field = _sql_col_to_field(col_name)
+                field_to_sql[django_field] = col_name
+
+            table_data = session['tables'][session_tbl]
+            rows = [r for r in table_data['rows'] if r['is_clean']]
+
+            if not rows:
+                continue
+
+            # Determine which SQL columns we can populate
+            sql_cols = []
+            field_keys = []
+            for django_field, sql_col in field_to_sql.items():
+                sql_cols.append(f'"{sql_col}"')
+                field_keys.append(django_field)
+
+            placeholders = ', '.join('?' for _ in sql_cols)
+            insert_sql = (
+                f'INSERT INTO "{sql_tbl}" ({", ".join(sql_cols)}) '
+                f'VALUES ({placeholders})'
+            )
+
+            batch = []
+            for row in rows:
+                values = []
+                for fk in field_keys:
+                    v = row['normalized'].get(fk)
+                    if v is None or (isinstance(v, str) and not v.strip()):
+                        values.append(None)
+                    else:
+                        values.append(str(v))
+                batch.append(values)
+
+            cur.executemany(insert_sql, batch)
+
+        # Also populate tbCaseData from derived case data
+        if 'tbCaseData' in schema:
+            case_rows = _derive_case_data(session)
+            if case_rows:
+                columns = schema['tbCaseData']
+                field_to_sql = {}
+                for col_name, _, is_pk in columns:
+                    if is_pk:
+                        continue
+                    field_to_sql[_sql_col_to_field(col_name)] = col_name
+
+                sql_cols = []
+                field_keys = []
+                for df, sc in field_to_sql.items():
+                    sql_cols.append(f'"{sc}"')
+                    field_keys.append(df)
+
+                placeholders = ', '.join('?' for _ in sql_cols)
+                insert_sql = (
+                    f'INSERT INTO "tbCaseData" ({", ".join(sql_cols)}) '
+                    f'VALUES ({placeholders})'
+                )
+
+                batch = []
+                for case in case_rows:
+                    values = []
+                    for fk in field_keys:
+                        v = case.get(fk)
+                        if v is None or (isinstance(v, str) and not v.strip()):
+                            values.append(None)
+                        else:
+                            values.append(str(v))
+                    batch.append(values)
+
+                cur.executemany(insert_sql, batch)
+
+        conn.commit()
+        conn.close()
+
+        with open(tmp_path, 'rb') as f:
+            data = f.read()
+
+        return data, 'epacc_export.sqlite3'
+
+    except Exception as e:
+        logger.error('SQLite export failed: %s', e)
+        return None, f'Export failed: {e}'
+    finally:
+        try:
+            os.unlink(tmp_path)
+        except OSError:
+            pass

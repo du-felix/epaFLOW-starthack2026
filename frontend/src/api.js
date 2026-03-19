@@ -33,6 +33,10 @@ export async function runRoundtripTest() {
   return request('/roundtrip/', { method: 'POST' })
 }
 
+export async function getImportLogs() {
+  return request('/import-logs/')
+}
+
 export async function runAccuracyTest() {
   return request('/accuracy-test/', { method: 'POST' })
 }
@@ -120,6 +124,18 @@ export function exportMappedUrl(sessionId, tableName, cleanOnly = false) {
 
 export async function getAvailableFields(tableName) {
   return request(`/fields/${tableName}/`)
+}
+
+export async function saveToDb({ sessionId, cleanOnly = true }) {
+  return request('/save-to-db/', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ session_id: sessionId, clean_only: cleanOnly }),
+  })
+}
+
+export async function getDbStats() {
+  return request('/stats/')
 }
 
 export function exportClinicZipUrl(sessionId, clinicName) {
