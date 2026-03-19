@@ -111,6 +111,93 @@ def is_available():
 # ── 1. Semantic Column Mapping ─────────────────────────────────────────
 
 
+def map_epac_columns(unmapped_columns, valid_model_fields, batch_size=25):
+    """Use LLM + IID-SID-ITEM descriptions to map unknown epaAC column headers.
+
+    Handles encrypted headers (Format 5), verbose German headers that don't
+    exactly match descriptions, and any other ambiguous column names.
+
+    Args:
+        unmapped_columns: list of (source_col, sample_values_list) tuples
+        valid_model_fields: set/list of valid Django model field names (e.g. {'e2i089', ...})
+        batch_size: columns per LLM call
+
+    Returns:
+        dict of {source_col: (model_field, confidence)} for matched columns
+    """
+    if not unmapped_columns or not valid_model_fields:
+        return {}
+
+    from .item_lookup import get_field_descriptions
+
+    field_list = sorted(valid_model_fields)
+    descriptions = get_field_descriptions(field_list)
+
+    # Build candidate context: field -> "field (EN: ..., DE: ...)"
+    field_context_lines = []
+    for f in field_list:
+        de, en = descriptions.get(f, ('', ''))
+        parts = []
+        if en:
+            parts.append(f'EN: {en}')
+        if de and de != en:
+            parts.append(f'DE: {de}')
+        desc = ', '.join(parts) if parts else 'no description'
+        field_context_lines.append(f'  {f}: {desc}')
+
+    field_context = '\n'.join(field_context_lines)
+
+    results = {}
+    for i in range(0, len(unmapped_columns), batch_size):
+        batch = unmapped_columns[i:i + batch_size]
+        col_lines = []
+        for col, samples in batch:
+            sample_str = ', '.join(str(s) for s in samples[:5] if s is not None and str(s).strip())
+            col_lines.append(f'  "{col}": sample values = [{sample_str}]')
+        cols_text = '\n'.join(col_lines)
+
+        prompt = f"""You are a clinical data mapping expert for the epaCC (elderly patient assessment) system.
+
+Map each source CSV column to the correct epaAC model field. The column headers may be:
+- Encrypted/obfuscated base64 strings (use sample values to infer meaning)
+- German clinical terms that don't exactly match field descriptions
+- Abbreviations or alternative names
+
+Source columns to map:
+{cols_text}
+
+Available epaAC model fields with clinical descriptions:
+{field_context}
+
+Rules:
+- Use sample values to infer meaning when headers are encrypted
+- Small integers 0-4 are typically ordinal scores; 0-10 are risk scores
+- Match "null" if you're not confident (confidence < 0.5)
+- Each column must map to at most one field
+
+Return ONLY a JSON object where keys are the source column names and values are objects with:
+- "field": model field name from the list above, or null if no confident match
+- "confidence": float 0.0-1.0
+
+JSON:"""
+
+        result = _query(prompt, temperature=0.1, timeout=60)
+        parsed = _extract_json(result)
+        if not parsed or not isinstance(parsed, dict):
+            continue
+
+        valid_set = set(valid_model_fields)
+        for col, info in parsed.items():
+            if not isinstance(info, dict):
+                continue
+            field = info.get('field')
+            conf = info.get('confidence', 0.0)
+            if field and field in valid_set and isinstance(conf, (int, float)):
+                results[col] = (field, min(max(float(conf), 0.0), 1.0))
+
+    return results
+
+
 def semantic_column_match(source_columns, target_fields, table_context=''):
     """Use LLM to match ambiguous source column names to target schema fields.
 

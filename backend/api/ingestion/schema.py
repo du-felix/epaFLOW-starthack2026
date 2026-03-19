@@ -447,6 +447,9 @@ TABLES = {
 def map_columns(source_columns, table_name):
     """Map source column names to model field names using aliases.
 
+    For import_ac_data also tries IID code normalization and German/English
+    description matching via item_lookup.
+
     Returns {source_col: model_field} for matched columns.
     Conservative: only maps columns we're sure about.
     """
@@ -461,6 +464,16 @@ def map_columns(source_columns, table_name):
         key = col.strip().lower()
         if key in alias_lower:
             mapping[col] = alias_lower[key]
+
+    # For epaAC data: also try IID code normalization + description lookup
+    if table_name == 'import_ac_data':
+        from .item_lookup import lookup_by_column_name
+        for col in source_columns:
+            if col in mapping:
+                continue
+            field = lookup_by_column_name(col.strip())
+            if field:
+                mapping[col] = field
 
     return mapping
 

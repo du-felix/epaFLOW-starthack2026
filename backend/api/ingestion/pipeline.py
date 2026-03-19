@@ -158,6 +158,59 @@ def _preview_row(normalized):
 # Per-file normalize + flag
 # ---------------------------------------------------------------------------
 
+def _apply_llm_epac_mapping(df, existing_mapping):
+    """Extend epaAC column mapping with LLM for unmapped columns.
+
+    Gets valid model fields, finds unmapped columns, collects sample values,
+    and calls map_epac_columns. Merges high-confidence results (>= 0.6).
+    """
+    from . import llm_service
+    if not llm_service.is_available():
+        return existing_mapping
+
+    from django.apps import apps
+    try:
+        model = apps.get_model('api', 'ImportAcData')
+        valid_fields = {
+            f.name for f in model._meta.get_fields()
+            if f.name.startswith(('e0i', 'e2i', 'e3i'))
+        }
+        # Also allow case_id, patient_id
+        valid_fields |= {'case_id', 'patient_id'}
+    except Exception:
+        return existing_mapping
+
+    already_mapped = set(existing_mapping.values())
+    unmapped_cols = [c for c in df.columns if c not in existing_mapping]
+    if not unmapped_cols:
+        return existing_mapping
+
+    # Build (col, sample_values) for each unmapped column
+    col_samples = []
+    for col in unmapped_cols:
+        samples = df[col].dropna().astype(str).tolist()[:5]
+        samples = [s for s in samples if s.strip() and s.lower() not in ('nan', 'none', '')]
+        col_samples.append((col, samples))
+
+    # Only send remaining valid fields (not already claimed)
+    remaining_fields = valid_fields - already_mapped
+    llm_results = llm_service.map_epac_columns(col_samples, remaining_fields)
+
+    mapping = dict(existing_mapping)
+    llm_mapped_count = 0
+    for col, (field, conf) in llm_results.items():
+        if conf >= 0.6 and col not in mapping and field not in set(mapping.values()):
+            mapping[col] = field
+            llm_mapped_count += 1
+
+    if llm_mapped_count:
+        import logging
+        logging.getLogger(__name__).info(
+            f'LLM mapped {llm_mapped_count} additional epaAC columns'
+        )
+    return mapping
+
+
 def _normalize_and_flag_file(path, table_name, filename):
     """Read file, normalize rows, flag per-row issues.
 
@@ -170,6 +223,12 @@ def _normalize_and_flag_file(path, table_name, filename):
         return []
 
     mapping = map_columns(list(df.columns), table_name)
+
+    # For epaAC data: use LLM to map columns not matched by alias/IID lookup.
+    # This handles encrypted headers (Format 5) and novel German column names.
+    if table_name == 'import_ac_data':
+        mapping = _apply_llm_epac_mapping(df, mapping)
+
     if not mapping:
         return []
 
