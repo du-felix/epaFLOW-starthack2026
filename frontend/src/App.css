@@ -1828,7 +1828,8 @@ h3 { font-size: 14px; font-weight: 600; margin: 0; }
 .val-field-card.green { border-left: 3px solid var(--green); }
 .val-field-card.orange { border-left: 3px solid var(--orange); }
 .val-field-card.red { border-left: 3px solid var(--red); }
-.val-field-name { font-weight: 600; font-size: 12px; font-family: monospace; margin-bottom: 6px; }
+.val-field-name { font-weight: 600; font-size: 12px; font-family: monospace; margin-bottom: 2px; }
+.val-field-sub { font-size: 10px; color: var(--text-secondary); font-family: monospace; margin-bottom: 6px; }
 .val-field-bar {
   height: 6px;
   background: var(--border);

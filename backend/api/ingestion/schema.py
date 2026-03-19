@@ -833,6 +833,10 @@ def infer_columns(df, table_name=None):
     if table_name is None:
         return mapping, confidences
 
+    # Deduplicate columns (e.g. from AC pivot producing duplicate names)
+    if sample.columns.duplicated().any():
+        sample = sample.loc[:, ~sample.columns.duplicated(keep='last')]
+
     # Build column profiles
     col_profiles = {}
     n_sample_rows = len(sample)
