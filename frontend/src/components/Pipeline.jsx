@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useRef } from 'react'
 import { runPipeline, runVerification, runCrossValidation, runRoundtripTest, runClinicHarmonization, runAccuracyTest, getImportLogs } from '../api'
 
 const TABLE_LABELS = {
@@ -56,8 +56,17 @@ const TABS = [
   )},
 ]
 
-export default function Pipeline() {
+export default function Pipeline({ onRunningChange }) {
   const [activeTab, setActiveTab] = useState('pipeline')
+
+  const abortRefs = useRef({})
+  const makeAbort = (key) => {
+    const controller = new AbortController()
+    abortRefs.current[key] = controller
+    return controller
+  }
+  const cancelRun = (key) => abortRefs.current[key]?.abort()
+  const clearAbort = (key) => { abortRefs.current[key] = null }
 
   const [running, setRunning] = useState(false)
   const [result, setResult] = useState(null)
@@ -102,87 +111,57 @@ export default function Pipeline() {
   useEffect(() => { refreshLogs() }, [])
 
   const handleRun = async () => {
-    setRunning(true)
-    setError('')
-    setResult(null)
-    try {
-      const res = await runPipeline()
-      setResult(res)
-    } catch (e) {
-      setError(e.message)
-    }
-    setRunning(false)
-    refreshLogs()
+    const { signal } = makeAbort('pipeline')
+    setRunning(true); setError(''); setResult(null)
+    onRunningChange?.(true)
+    try { setResult(await runPipeline(signal)) }
+    catch (e) { if (e.name !== 'AbortError') setError(e.message) }
+    clearAbort('pipeline'); setRunning(false); onRunningChange?.(false); refreshLogs()
   }
 
   const handleVerify = async () => {
-    setVerifying(true)
-    setVerifyError('')
-    setVerifyResult(null)
-    try {
-      const res = await runVerification()
-      setVerifyResult(res)
-    } catch (e) {
-      setVerifyError(e.message)
-    }
-    setVerifying(false)
-    refreshLogs()
+    const { signal } = makeAbort('verify')
+    setVerifying(true); setVerifyError(''); setVerifyResult(null)
+    onRunningChange?.(true)
+    try { setVerifyResult(await runVerification(signal)) }
+    catch (e) { if (e.name !== 'AbortError') setVerifyError(e.message) }
+    clearAbort('verify'); setVerifying(false); onRunningChange?.(false); refreshLogs()
   }
 
   const handleCrossValidate = async () => {
-    setValidating(true)
-    setCvError('')
-    setCvResult(null)
-    try {
-      const res = await runCrossValidation()
-      setCvResult(res)
-    } catch (e) {
-      setCvError(e.message)
-    }
-    setValidating(false)
-    refreshLogs()
+    const { signal } = makeAbort('cross')
+    setValidating(true); setCvError(''); setCvResult(null)
+    onRunningChange?.(true)
+    try { setCvResult(await runCrossValidation(signal)) }
+    catch (e) { if (e.name !== 'AbortError') setCvError(e.message) }
+    clearAbort('cross'); setValidating(false); onRunningChange?.(false); refreshLogs()
   }
 
   const handleRoundtrip = async () => {
-    setRtRunning(true)
-    setRtError('')
-    setRtResult(null)
-    try {
-      const res = await runRoundtripTest()
-      setRtResult(res)
-    } catch (e) {
-      setRtError(e.message)
-    }
-    setRtRunning(false)
-    refreshLogs()
+    const { signal } = makeAbort('roundtrip')
+    setRtRunning(true); setRtError(''); setRtResult(null)
+    onRunningChange?.(true)
+    try { setRtResult(await runRoundtripTest(signal)) }
+    catch (e) { if (e.name !== 'AbortError') setRtError(e.message) }
+    clearAbort('roundtrip'); setRtRunning(false); onRunningChange?.(false); refreshLogs()
   }
 
   const handleClinicHarmonize = async () => {
-    setChRunning(true)
-    setChError('')
-    setChResult(null)
-    try {
-      const res = await runClinicHarmonization({ dryRun: chDryRun })
-      setChResult(res)
-    } catch (e) {
-      setChError(e.message)
-    }
-    setChRunning(false)
-    refreshLogs()
+    const { signal } = makeAbort('clinic')
+    setChRunning(true); setChError(''); setChResult(null)
+    onRunningChange?.(true)
+    try { setChResult(await runClinicHarmonization({ dryRun: chDryRun, signal })) }
+    catch (e) { if (e.name !== 'AbortError') setChError(e.message) }
+    clearAbort('clinic'); setChRunning(false); onRunningChange?.(false); refreshLogs()
   }
 
   const handleAccuracyTest = async () => {
-    setAtRunning(true)
-    setAtError('')
-    setAtResult(null)
-    try {
-      const res = await runAccuracyTest()
-      setAtResult(res)
-    } catch (e) {
-      setAtError(e.message)
-    }
-    setAtRunning(false)
-    refreshLogs()
+    const { signal } = makeAbort('accuracy')
+    setAtRunning(true); setAtError(''); setAtResult(null)
+    onRunningChange?.(true)
+    try { setAtResult(await runAccuracyTest(signal)) }
+    catch (e) { if (e.name !== 'AbortError') setAtError(e.message) }
+    clearAbort('accuracy'); setAtRunning(false); onRunningChange?.(false); refreshLogs()
   }
 
   const tables = result?.tables || {}
@@ -220,9 +199,12 @@ export default function Pipeline() {
               <h2>Normalize &amp; Flag</h2>
               <p className="muted">Normalizes all error files and flags data quality issues. No database writes — inspect before importing.</p>
             </div>
-            <button className="btn primary" disabled={running} onClick={handleRun}>
-              {running ? <><span className="btn-spinner" /> Running...</> : 'Run Pipeline'}
-            </button>
+            <div className="ip-export-btn-group">
+              <button className="btn primary" disabled={running} onClick={handleRun}>
+                {running ? <><span className="btn-spinner" /> Running...</> : 'Run Pipeline'}
+              </button>
+              {running && <button className="btn outline small ip-cancel-btn" onClick={() => cancelRun('pipeline')}>Cancel</button>}
+            </div>
           </div>
 
           {running && <LoadingState text="Normalizing files and detecting data issues..." />}
@@ -345,9 +327,12 @@ export default function Pipeline() {
               <h2>Pipeline Verification</h2>
               <p className="muted">Runs the pipeline on clean files, then compares every DB cell against the source to verify correctness.</p>
             </div>
-            <button className="btn secondary" disabled={verifying} onClick={handleVerify}>
-              {verifying ? <><span className="btn-spinner" /> Verifying...</> : 'Run Verification'}
-            </button>
+            <div className="ip-export-btn-group">
+              <button className="btn secondary" disabled={verifying} onClick={handleVerify}>
+                {verifying ? <><span className="btn-spinner" /> Verifying...</> : 'Run Verification'}
+              </button>
+              {verifying && <button className="btn outline small ip-cancel-btn" onClick={() => cancelRun('verify')}>Cancel</button>}
+            </div>
           </div>
 
           {verifying && <LoadingState text="Processing clean files and comparing against source..." />}
@@ -476,9 +461,12 @@ export default function Pipeline() {
               <h2>Cross-Validation</h2>
               <p className="muted">Validates via ground-truth comparison, cross-table joins, referential integrity, duplicate detection, and medical sanity checks.</p>
             </div>
-            <button className="btn secondary" disabled={validating} onClick={handleCrossValidate}>
-              {validating ? <><span className="btn-spinner" /> Validating...</> : 'Run Cross-Validation'}
-            </button>
+            <div className="ip-export-btn-group">
+              <button className="btn secondary" disabled={validating} onClick={handleCrossValidate}>
+                {validating ? <><span className="btn-spinner" /> Validating...</> : 'Run Cross-Validation'}
+              </button>
+              {validating && <button className="btn outline small ip-cancel-btn" onClick={() => cancelRun('cross')}>Cancel</button>}
+            </div>
           </div>
 
           {validating && <LoadingState text="Running cross-validation checks against the DB..." />}
@@ -583,9 +571,12 @@ export default function Pipeline() {
               <h2>Round-Trip Proof</h2>
               <p className="muted">Generates clean data, corrupts it with real error patterns, runs the pipeline, and verifies every recovered row matches the original.</p>
             </div>
-            <button className="btn primary" disabled={rtRunning} onClick={handleRoundtrip}>
-              {rtRunning ? <><span className="btn-spinner" /> Testing...</> : 'Run Round-Trip Test'}
-            </button>
+            <div className="ip-export-btn-group">
+              <button className="btn primary" disabled={rtRunning} onClick={handleRoundtrip}>
+                {rtRunning ? <><span className="btn-spinner" /> Testing...</> : 'Run Round-Trip Test'}
+              </button>
+              {rtRunning && <button className="btn outline small ip-cancel-btn" onClick={() => cancelRun('roundtrip')}>Cancel</button>}
+            </div>
           </div>
 
           {rtRunning && <LoadingState text="Generating clean data, corrupting it, running pipeline, comparing..." />}
@@ -703,6 +694,7 @@ export default function Pipeline() {
               <button className="btn primary" disabled={chRunning} onClick={handleClinicHarmonize}>
                 {chRunning ? <><span className="btn-spinner" /> Processing...</> : chDryRun ? 'Test Harmonization' : 'Run Harmonization'}
               </button>
+              {chRunning && <button className="btn outline small ip-cancel-btn" onClick={() => cancelRun('clinic')}>Cancel</button>}
             </div>
           </div>
 
@@ -939,9 +931,12 @@ export default function Pipeline() {
         <div className="section">
           <div className="section-header">
             <h2>Accuracy Test — Error Pipeline vs Ground Truth</h2>
+            <div className="ip-export-btn-group">
             <button className="btn btn-primary" onClick={handleAccuracyTest} disabled={atRunning}>
               {atRunning ? 'Running...' : 'Run Accuracy Test'}
             </button>
+            {atRunning && <button className="btn outline small ip-cancel-btn" onClick={() => cancelRun('accuracy')}>Cancel</button>}
+          </div>
           </div>
           <p className="section-desc">
             Runs the full error pipeline on corrupted test data, then compares every recovered cell

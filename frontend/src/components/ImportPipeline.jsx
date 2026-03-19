@@ -93,7 +93,7 @@ const DataRow = memo(function DataRow({ row, fields, editingCell, editValue, pen
   )
 })
 
-export default function ImportPipeline() {
+export default function ImportPipeline({ onRunningChange }) {
   const [step, setStep] = useState(0)
   const [uploading, setUploading] = useState(false)
   const [session, setSession] = useState(null)
@@ -101,6 +101,8 @@ export default function ImportPipeline() {
   const [dragOver, setDragOver] = useState(false)
   const fileInput = useRef(null)
   const [importHistory, setImportHistory] = useState([])
+  const uploadAbortRef = useRef(null)
+  const dbAbortRef = useRef(null)
 
   useEffect(() => {
     getImportLogs().then(r => {
@@ -137,15 +139,17 @@ export default function ImportPipeline() {
 
   const handleUpload = async (fileList) => {
     if (!fileList.length) return
+    const controller = new AbortController()
+    uploadAbortRef.current = controller
     setUploading(true)
     setError('')
+    onRunningChange?.(true)
     try {
-      const res = await uploadAndNormalize(Array.from(fileList))
+      const res = await uploadAndNormalize(Array.from(fileList), controller.signal)
       setSession(res)
       const tables = Object.keys(res.tables || {})
       if (tables.length) {
         setActiveTable(tables[0])
-        // Fetch all target fields in parallel
         const results = await Promise.all(
           tables.map(async t => {
             try { const f = await getAvailableFields(t); return [t, f.fields] }
@@ -158,9 +162,15 @@ export default function ImportPipeline() {
       }
       setStep(1)
     } catch (e) {
-      setError(e.message)
+      if (e.name !== 'AbortError') setError(e.message)
     }
+    uploadAbortRef.current = null
     setUploading(false)
+    onRunningChange?.(false)
+  }
+
+  const cancelUpload = () => {
+    uploadAbortRef.current?.abort()
   }
 
   const onDrop = useCallback((e) => {
@@ -283,15 +293,24 @@ export default function ImportPipeline() {
   // Export
   const handleSaveToDb = async () => {
     if (!session) return
+    const controller = new AbortController()
+    dbAbortRef.current = controller
     setDbSaving(true)
     setDbSaveResult(null)
+    onRunningChange?.(true)
     try {
-      const res = await saveToDb({ sessionId: session.session_id, cleanOnly: pipelineMode === 'clean' })
+      const res = await saveToDb({ sessionId: session.session_id, cleanOnly: pipelineMode === 'clean', signal: controller.signal })
       setDbSaveResult(res)
     } catch (e) {
-      setError(e.message)
+      if (e.name !== 'AbortError') setError(e.message)
     }
+    dbAbortRef.current = null
     setDbSaving(false)
+    onRunningChange?.(false)
+  }
+
+  const cancelDbSave = () => {
+    dbAbortRef.current?.abort()
   }
 
   const reset = () => {
@@ -338,6 +357,9 @@ export default function ImportPipeline() {
           <div className="loading-state">
             <div className="loader" />
             <p>Reading files, normalizing data, detecting column mappings...</p>
+            <button className="btn outline small ip-cancel-btn" onClick={cancelUpload}>
+              Cancel
+            </button>
           </div>
         ) : (
           <div
@@ -788,18 +810,25 @@ export default function ImportPipeline() {
           </div>
 
           <div className="ip-export-actions">
-            <button
-              className="btn primary ip-export-btn"
-              onClick={handleSaveToDb}
-              disabled={dbSaving || !!dbSaveResult}
-            >
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" width="18" height="18">
-                <path d="M20 7H4a2 2 0 00-2 2v9a2 2 0 002 2h16a2 2 0 002-2V9a2 2 0 00-2-2z" />
-                <path d="M16 3H8a2 2 0 00-2 2v2h12V5a2 2 0 00-2-2z" />
-                <path d="M12 12v4m-2-2h4" />
-              </svg>
-              {dbSaving ? 'Saving...' : dbSaveResult ? 'Saved to Database ✓' : 'Save to Database'}
-            </button>
+            <div className="ip-export-btn-group">
+              <button
+                className="btn primary ip-export-btn"
+                onClick={handleSaveToDb}
+                disabled={dbSaving || !!dbSaveResult}
+              >
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" width="18" height="18">
+                  <path d="M20 7H4a2 2 0 00-2 2v9a2 2 0 002 2h16a2 2 0 002-2V9a2 2 0 00-2-2z" />
+                  <path d="M16 3H8a2 2 0 00-2 2v2h12V5a2 2 0 00-2-2z" />
+                  <path d="M12 12v4m-2-2h4" />
+                </svg>
+                {dbSaving ? 'Saving...' : dbSaveResult ? 'Saved to Database ✓' : 'Save to Database'}
+              </button>
+              {dbSaving && (
+                <button className="btn outline small ip-cancel-btn" onClick={cancelDbSave}>
+                  Cancel
+                </button>
+              )}
+            </div>
             <a className="btn primary ip-export-btn" href={exportSqliteUrl(session.session_id)} download>
               <svg viewBox="0 0 20 20" fill="currentColor" width="18" height="18">
                 <path d="M10.75 2.75a.75.75 0 00-1.5 0v8.614L6.295 8.235a.75.75 0 10-1.09 1.03l4.25 4.5a.75.75 0 001.09 0l4.25-4.5a.75.75 0 00-1.09-1.03l-2.955 3.129V2.75z" />
