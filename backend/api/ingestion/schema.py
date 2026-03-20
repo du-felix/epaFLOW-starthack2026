@@ -491,7 +491,8 @@ def _expand_ac_aliases():
 
     # 0. Identity aliases for every eXiYYY model field so that already-normalised
     #    column names (e.g. 'e2i226' after two-row header parsing) map to themselves.
-    #    Also add the raw E_I form 'e2_i_226' for completeness.
+    #    Also add the raw E_I form 'e2_i_226' and ZWrt form 'zwrt_e2i226' for completeness.
+    #    ZWrt (Zwischenwert) columns contain the same numeric 1-4 score as the base field.
     import re as _re
     _field_re = _re.compile(r'^(e[02])i(\d+)$')
     for _f in model_fields:
@@ -504,6 +505,11 @@ def _expand_ac_aliases():
         _raw = f'{_m.group(1)}_i_{_m.group(2)}'
         if _raw not in ac:
             ac[_raw] = _f
+        # ZWrt (Zwischenwert) form: zwrt_e2i226 → e2i226
+        # ZWrt columns contain the same numeric score as the base assessment item.
+        _zwrt = f'zwrt_{_f}'
+        if _zwrt not in ac:
+            ac[_zwrt] = _f
 
     # 1. EPA numeric codes: EPAnnnn → E0I/E2I
     for num in range(0, 300):
