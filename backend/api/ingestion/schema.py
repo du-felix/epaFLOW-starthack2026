@@ -78,6 +78,7 @@ TABLES = {
             'pid': 'patient_id',
             'gender': 'gender',
             'age': 'age',
+            'age_years': 'age',
             # Error file abbreviations
             'caseid': 'case_id',
             'specdt': 'specimen_datetime',
