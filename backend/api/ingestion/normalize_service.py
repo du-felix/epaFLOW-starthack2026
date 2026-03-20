@@ -967,6 +967,13 @@ def _read_uploaded_file(uploaded_file):
 
 
     sep = _sniff_sep_from_text(text)
+
+    # Try epaAC dual-header format first (German labels row 0 + E_I codes row 1)
+    from .reader import parse_epaac_dual_header
+    df_dual = parse_epaac_dual_header(text, sep=sep)
+    if df_dual is not None and not df_dual.empty:
+        return df_dual, False
+
     df = pd.DataFrame()
     try:
         # Python engine handles quoted fields with embedded separators (e.g. "0;8")

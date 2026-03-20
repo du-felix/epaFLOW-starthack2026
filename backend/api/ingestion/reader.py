@@ -5,63 +5,83 @@ import re
 
 import pandas as pd
 
-# Matches the primary E_I code at the start of a header cell, e.g.:
-#   'E2_I_226'  or  'E2_I_222 (E3_I_0889)(STRING)'
-_EI_HEADER_RE = re.compile(r'^(E[02])_I_(\d+)', re.IGNORECASE)
+# epaAC dual-header patterns (row 1 of the clinic_3 CSV format)
+_EI_RE          = re.compile(r'^(E[02])_I_(\d+)',      re.IGNORECASE)  # E2_I_226
+_ZWRT_RE        = re.compile(r'^ZWrt_(E[02])_I_(\d+)', re.IGNORECASE)  # ZWrt_E2_I_167
+_ZDAT_RE        = re.compile(r'^ZDat_(E[02])_I_(\d+)', re.IGNORECASE)  # ZDat_E2_I_167
+# Finds ALL E[02]_I_NNN codes anywhere in a cell (for parenthetical extraction)
+_EI_FINDALL_RE  = re.compile(r'(E[02])_I_(\d+)',        re.IGNORECASE)
 
 
-def _normalize_ei_col(raw):
-    """Normalise a dual-header E_I cell to a model field name.
+def _norm_epaac_col(raw, fallback=''):
+    """Normalise a single epaAC dual-header cell to a column name.
 
-    'E2_I_226'                      → 'e2i226'
-    'E0_I_001 (E3_I_0889)(STRING)'  → 'e0i001'
-    Returns None if no E_I code is present.
+    Handles patterns found in row 1:
+      E2_I_226                        → 'e2i226'
+      E0_I_009 (E0_I_0161)(STRING)    → 'e0i009'   (primary E[02] code used)
+      E2_I_222 (E3_I_0889)(STRING)    → 'e2i222'   (E3 ignored, primary used)
+      ZWrt_E2_I_167                   → 'zwrt_e2i167'
+      ZDat_E2_I_167                   → 'zdat_e2i167'
+
+    Duplicate primary codes are deduplicated by the caller (_build_dual_header_cols).
+
+    Falls back to lowercased `fallback` (the German row-0 label) or empty string.
     """
-    m = _EI_HEADER_RE.match(str(raw).strip())
-    if not m:
-        return None
-    prefix = m.group(1).lower().replace('_', '')   # 'e2' or 'e0'
-    return f'{prefix}i{m.group(2)}'
+    s = str(raw).strip()
+
+    # ZWrt / ZDat: handled before general E_I check
+    m = _ZWRT_RE.match(s)
+    if m:
+        prefix = m.group(1).lower().replace('_', '')
+        return f'zwrt_{prefix}i{m.group(2)}'
+    m = _ZDAT_RE.match(s)
+    if m:
+        prefix = m.group(1).lower().replace('_', '')
+        return f'zdat_{prefix}i{m.group(2)}'
+
+    # Extract the FIRST E[02]_I_NNN code (primary identifier)
+    all_codes = _EI_FINDALL_RE.findall(s)
+    if not all_codes:
+        return str(fallback).strip().lower() if str(fallback).strip() else ''
+
+    first = all_codes[0]
+    prefix = first[0].lower().replace('_', '')
+    return f'{prefix}i{first[1]}'
 
 
-def _try_read_epaac_two_row(path, sep):
-    """Try to read an epaAC CSV that has a two-row header structure.
+def _build_dual_header_cols(raw_df):
+    """Build normalised column names from a raw dual-header DataFrame.
 
-    Row 0 — German verbose labels (used as pandas header by default)
-    Row 1 — E_I codes (e.g. E2_I_226, E0_I_001)
-    Row 2+ — Actual data
+    raw_df must have at least 3 rows:
+      row 0 — German verbose labels
+      row 1 — epaAC codes (E_I / ZWrt / ZDat)
+      row 2+ — actual data
 
-    Detects the structure by checking whether row 1 contains a majority
-    of E_I-pattern cells.  If detected, returns a DataFrame whose columns
-    are the normalised E_I names ('e2i226', 'e0i001', …).
-
-    Returns None if the structure is not detected.
+    Returns (new_columns_list, data_df) or (None, None) if the structure
+    is not recognised (fewer than 40 % of row 1 cells contain known codes).
     """
-    for enc in ('utf-8', 'latin-1'):
-        try:
-            raw = pd.read_csv(path, sep=sep, dtype=str, header=None,
-                              encoding=enc, on_bad_lines='skip')
-            break
-        except Exception:
-            raw = None
-    if raw is None or len(raw) < 3:
-        return None
+    if len(raw_df) < 3:
+        return None, None
 
-    ei_row = raw.iloc[1]
-    ei_hits = sum(1 for v in ei_row if _EI_HEADER_RE.match(str(v).strip()))
-    # Require at least 10 E_I hits and ≥ 40% of columns
-    if ei_hits < max(10, len(ei_row) * 0.4):
-        return None
+    ei_row     = raw_df.iloc[1]
+    german_row = raw_df.iloc[0]
+    ncols      = len(ei_row)
 
-    german_row = raw.iloc[0]
+    # Count how many cells in row 1 are recognisable epaAC codes
+    hits = sum(
+        1 for v in ei_row
+        if _EI_FINDALL_RE.search(str(v).strip())
+        or _ZWRT_RE.match(str(v).strip())
+        or _ZDAT_RE.match(str(v).strip())
+    )
+    if hits < max(10, ncols * 0.4):
+        return None, None
+
     seen = {}
     new_cols = []
     for i, (ei_val, de_val) in enumerate(zip(ei_row, german_row)):
-        norm = _normalize_ei_col(ei_val)
-        if norm is None:
-            # Fall back to the German label for this column
-            norm = str(de_val).strip().lower() or f'col_{i}'
-        # Deduplicate: e0i009_2, e0i009_3, … for repeated codes
+        norm = _norm_epaac_col(ei_val, fallback=de_val) or f'col_{i}'
+        # Deduplicate repeated codes: e0i009 → e0i009_2, e0i009_3, …
         if norm in seen:
             seen[norm] += 1
             norm = f'{norm}_{seen[norm]}'
@@ -69,9 +89,52 @@ def _try_read_epaac_two_row(path, sep):
             seen[norm] = 1
         new_cols.append(norm)
 
-    data = raw.iloc[2:].copy()
+    data = raw_df.iloc[2:].copy()
     data.columns = new_cols
-    return data.reset_index(drop=True)
+    return new_cols, data.reset_index(drop=True)
+
+
+def parse_epaac_dual_header(source, sep=';'):
+    """Public entry-point: detect and parse an epaAC dual-header CSV.
+
+    `source` may be:
+      - a file-system path (str / Path)  → reads with latin-1 fallback
+      - a text string (decoded CSV text) → wraps in io.StringIO
+
+    Returns a normalised DataFrame or None if the structure is not detected.
+    """
+    # Read into a raw header-less DataFrame
+    def _try_parse(src):
+        try:
+            return pd.read_csv(src, sep=sep, dtype=str, header=None,
+                               on_bad_lines='skip')
+        except Exception:
+            return None
+
+    if isinstance(source, str) and '\n' in source:
+        # Looks like text content, not a path
+        raw = _try_parse(io.StringIO(source))
+    else:
+        raw = None
+        for enc in ('utf-8', 'latin-1'):
+            try:
+                raw = pd.read_csv(str(source), sep=sep, dtype=str,
+                                  header=None, encoding=enc,
+                                  on_bad_lines='skip')
+                break
+            except Exception:
+                pass
+
+    if raw is None:
+        return None
+
+    _, data = _build_dual_header_cols(raw)
+    return data
+
+
+def _try_read_epaac_two_row(path, sep):
+    """Internal helper used by _read_csv."""
+    return parse_epaac_dual_header(path, sep=sep)
 
 
 def read_file(path):
