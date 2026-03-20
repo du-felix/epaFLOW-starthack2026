@@ -107,12 +107,13 @@ def _get_column_mapping(df, table_name, had_no_headers):
         all_fields = set(config.get('aliases', {}).values())
         matched_fields = set(alias_mapping.values())
         coverage = len(matched_fields) / max(len(all_fields), 1)
+        source_coverage = len(alias_mapping) / max(len(df.columns), 1)
 
-        if coverage >= 0.5:
+        if source_coverage >= 0.8:
             confidences = {col: 1.0 for col in alias_mapping}
             return alias_mapping, confidences, 'alias'
 
-        # Alias coverage is low — try LLM semantic matching for unmapped columns
+        # Alias source coverage < 80% — try LLM semantic matching for unmapped columns
         if llm_service.is_available():
             unmapped_cols = [c for c in df.columns if c not in alias_mapping]
             remaining_fields = [f for f in all_fields if f not in matched_fields]

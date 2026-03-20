@@ -733,11 +733,11 @@ def _get_column_mapping(df, table_name, had_no_headers):
 
         source_coverage = len(alias_mapping) / max(len(df.columns), 1)
 
-        if coverage >= 0.5 and source_coverage >= 0.5:
+        if source_coverage >= 0.8:
             confidences = {col: 1.0 for col in alias_mapping}
             return alias_mapping, confidences, 'alias'
 
-        # Step 2: Alias coverage is low — try LLM semantic matching
+        # Step 2: Alias source coverage < 80% — try LLM semantic matching
         try:
             from . import llm_service
             if llm_service.is_available():
