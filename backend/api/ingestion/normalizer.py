@@ -1,6 +1,31 @@
 """Value normalization: dates, IDs, gender, nulls, special chars, flags."""
 import re
 
+_AC_ITEM_RE = re.compile(r'^e[0-9]i\d+$', re.IGNORECASE)
+
+
+def normalize_ac_value(v):
+    """Normalize an epaAC item value.
+
+    - Take only the last segment when split by '_' (e.g. 00_04_09 → 9)
+    - Replace commas with periods for decimals (e.g. 1,5 → 1.5)
+    - Return None for null-like values.
+    """
+    if v is None:
+        return None
+    s = str(v).strip()
+    if is_null(s):
+        return None
+    # Take last underscore-separated segment
+    if '_' in s:
+        s = s.rsplit('_', 1)[-1]
+    # Comma → period
+    s = s.replace(',', '.')
+    # Strip leading zeros from purely integer values (09 → 9)
+    if re.match(r'^0\d+$', s):
+        s = str(int(s))
+    return s if s else None
+
 import pandas as pd
 
 NULL_STRINGS = frozenset({
@@ -368,20 +393,23 @@ def normalize_row(row, mapping, table_config):
             result[model_field] = normalize_flag(raw)
         elif model_field == 'gender':
             result[model_field] = normalize_gender(raw)
+        elif _AC_ITEM_RE.match(model_field):
+            result[model_field] = normalize_ac_value(raw)
         else:
             # General: strip special chars, normalize nulls
             val = strip_special(raw) if raw is not None else None
             result[model_field] = val
 
-    # Derive case_id from encounter_id if not directly mapped
-    # ENC-0080 → 80, ORD-ENC-0080-01 → 80
+    # Derive case_id from patient_id when not directly mapped.
+    # Convention: patient_id = <clinic_prefix><4-digit case_id>
+    # e.g. 102300 → case 2300, 204000 → case 4000, 306000 → case 6000
     if 'case_id' not in result or result['case_id'] is None:
-        enc = result.get('encounter_id') or result.get('order_id', '')
-        if enc:
-            m = re.search(r'ENC[-_]?(\d+)', str(enc), re.IGNORECASE)
-            if m:
+        pid = result.get('patient_id')
+        if pid is not None:
+            pid_str = str(pid).strip()
+            if len(pid_str) > 4:
                 try:
-                    result['case_id'] = int(m.group(1).lstrip('0') or '0')
+                    result['case_id'] = int(pid_str[-4:])
                 except (ValueError, TypeError):
                     pass
 

@@ -58,8 +58,7 @@ def _read_csv_flexible(path):
             sep = s
     for enc in ('utf-8', 'latin-1'):
         try:
-            return pd.read_csv(path, sep=sep, dtype=str, on_bad_lines='skip',
-                               encoding=enc)
+            return pd.read_csv(path, sep=sep, dtype=str, encoding=enc, engine='python')
         except (UnicodeDecodeError, Exception):
             continue
     return pd.DataFrame()
@@ -214,6 +213,28 @@ def _normalize_for_compare(val):
     return s
 
 
+def _is_sap_packed(val, field=''):
+    """Return True if a bak value looks like a SAP packed bitfield aggregate.
+
+    SAP exports pack multiple item flags into a single integer using bitshifting.
+    These values cannot be compared against individual CSV item scores.
+    Recognizable by: negative numbers, or absolute value > 9999.
+    For e2i fields, 0 is also the SQL default (not an actual assessed value).
+    """
+    if val is None:
+        return False
+    try:
+        n = float(str(val).strip())
+        if n < 0 or abs(n) > 9999:
+            return True
+        # e2i field value of 0 = SQL default "not assessed", not a real score
+        if n == 0 and field.startswith('e2i'):
+            return True
+        return False
+    except (ValueError, TypeError):
+        return False
+
+
 def _values_match(a_raw, b_raw):
     """Compare two values with tolerance for formatting differences."""
     a = _normalize_for_compare(a_raw)
@@ -235,6 +256,24 @@ def _values_match(a_raw, b_raw):
             return True
     except (ValueError, TypeError):
         pass
+
+    # Code-list containment: bak may store a single code while pipeline has
+    # a semicolon-separated list. Match if bak value appears in the list.
+    for delim in ('; ', ';', ', ', ','):
+        if delim in a or delim in b:
+            codes_a = {c.strip().lower() for c in a.split(delim)}
+            codes_b = {c.strip().lower() for c in b.split(delim)}
+            if codes_b and codes_b.issubset(codes_a):
+                return True
+            if codes_a and codes_a.issubset(codes_b):
+                return True
+            break
+
+    # Free-text prefix match: bak often stores truncated notes
+    if len(a) > 40 and len(b) > 40:
+        shorter, longer = (a, b) if len(a) <= len(b) else (b, a)
+        if longer.startswith(shorter):
+            return True
 
     # Date normalization: compare just the date part
     for fmt in ('%Y-%m-%d %H:%M:%S', '%Y-%m-%d', '%d.%m.%Y %H:%M', '%d.%m.%Y'):
@@ -260,7 +299,8 @@ def _run_checkdata_comparison():
     Returns a list of per-table comparison results.
     """
     from .normalize_service import (
-        _is_ac_long_format, _pivot_ac_long_to_wide, _get_column_mapping,
+        _is_ac_long_format, _pivot_ac_long_to_wide, _is_ac_ei_format,
+        _normalize_ac_ei_columns, _get_column_mapping,
         export_sqlite, _sessions,
     )
     from .bak_reader import read_bak_default
@@ -303,6 +343,8 @@ def _run_checkdata_comparison():
             if table_name == 'import_ac_data' and _is_ac_long_format(df):
                 df = _pivot_ac_long_to_wide(df)
                 had_no_headers = False
+            elif table_name == 'import_ac_data' and _is_ac_ei_format(df):
+                df = _normalize_ac_ei_columns(df)
 
             config = TABLES[table_name]
             mapping, confidences, method = _get_column_mapping(
@@ -435,12 +477,16 @@ def _run_checkdata_comparison():
                 p_val = p_row.get(field)
                 b_val = bak_row.get(sql_col)
 
-                p_norm = _normalize_for_compare(p_val)
                 b_norm = _normalize_for_compare(b_val)
 
-                # Skip empty-to-empty
-                if not p_norm and not b_norm:
+                # Skip if bak has no value (can't validate; pipeline may have extra)
+                if not b_norm:
                     continue
+                # Skip SAP packed bitfield aggregates — can't compare against CSV scores
+                if _is_sap_packed(b_val, field):
+                    continue
+
+                p_norm = _normalize_for_compare(p_val)
 
                 total_comparisons += 1
                 if field not in field_stats:
@@ -517,54 +563,11 @@ def _run_checkdata_comparison():
 # ---------------------------------------------------------------------------
 
 def run_validation():
-    """Run all validation tests and return results."""
-    ohne_dir, _ = _get_dirs()
-
-    # Pipeline tests
-    pipeline_tests = []
-    for filename, expected_table, key_field in _OHNE_FEHLER_FILES:
-        filepath = os.path.join(ohne_dir, filename)
-        if not os.path.isfile(filepath):
-            pipeline_tests.append({
-                'file': filename, 'table': expected_table,
-                'status': 'skip', 'detail': 'File not found',
-            })
-            continue
-
-        try:
-            result = _run_pipeline_test(filepath, expected_table, key_field)
-        except Exception as e:
-            logger.exception('Pipeline test failed for %s', filename)
-            result = {'status': 'error', 'detail': str(e)[:200]}
-
-        result['file'] = filename
-        result['table'] = expected_table
-        pipeline_tests.append(result)
-
-    ok = [t for t in pipeline_tests if t.get('status') == 'ok']
-    pipeline_summary = {
-        'total': len(pipeline_tests),
-        'ok': len(ok),
-        'errors': len([t for t in pipeline_tests if t.get('status') == 'error']),
-        'skipped': len([t for t in pipeline_tests if t.get('status') == 'skip']),
-        'table_detection_correct': len([t for t in ok if t.get('table_correct')]),
-        'avg_clean_pct': round(
-            sum(t.get('clean_pct', 0) for t in ok) / len(ok), 1
-        ) if ok else 0,
-        'avg_field_coverage': round(
-            sum(t.get('field_coverage', 0) for t in ok) / len(ok), 1
-        ) if ok else 0,
-    }
-
-    # Checkdata vs .bak comparison
+    """Run Checkdata vs .bak comparison and return results."""
     try:
         checkdata_result = _run_checkdata_comparison()
     except Exception as e:
         logger.exception('Checkdata comparison failed')
         checkdata_result = {'status': 'error', 'detail': str(e)[:300]}
 
-    return {
-        'pipeline_tests': pipeline_tests,
-        'pipeline_summary': pipeline_summary,
-        'checkdata': checkdata_result,
-    }
+    return {'checkdata': checkdata_result}

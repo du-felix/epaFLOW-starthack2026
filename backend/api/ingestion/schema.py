@@ -419,11 +419,10 @@ TABLES = {
             'bmi': 'e0i021',
             'alter': 'e0i043',
             # ── Format 2: EPA code headers (433 cols) ──
-            'patgeb': 'e0i070',
-            'patfal': 'case_id',
-            'patfoe': 'e0i074',
-            'patdoe': 'e0i075',
-            'patadt': 'e0i076',
+            'patgeb': 'e0i070',    # PATGEB = Geburtsdatum (birth date)
+            'patfal': 'case_id',   # PATFAL = Fall-ID (case number)
+            # PATFOE/PATDOE are ward/station text fields, not epaAC score items
+            # PATADT is admission date, not mapped to an epaAC item here
             'epa0001': 'e0i001',
             'epa0003': 'e0i003',
             'epa0007': 'e0i007',
@@ -533,9 +532,23 @@ def _expand_ac_aliases():
 
         # Add SID code as alias (e.g. "00_14" → "e0i014")
         sid_val = str(row.get('ItmSID', '')).strip()
-        if sid_val and sid_val != 'nan' and sid_val not in ac:
-            ac[sid_val] = field
+        if sid_val and sid_val != 'nan':
+            if sid_val not in ac:
+                ac[sid_val] = field
             _SID_TO_FIELD[sid_val] = field
+
+            # Add SAP Data-2 EPA column alias derived from SID.
+            # Pattern: SID "AA_BB" → EPA column "EPAAABB"
+            # e.g. SID "00_10" → "epa0010" → e0i009
+            #      SID "90_02" → "epa9002" → e0i076
+            # SID-derived mapping takes precedence over numeric code mapping
+            # because SAP EPA numbers follow SID conventions, not item numbers.
+            if '_' in sid_val:
+                epa_num = sid_val.replace('_', '')
+                epa_key = f'epa{epa_num}'
+                ac[epa_key] = field  # overwrite numeric mapping if any
+                # VO suffix = observation value column (same target)
+                ac[f'epa{epa_num}vo'] = field
 
         for lang_col in ('ItmName255_DE', 'ItmName255_EN'):
             name = str(row.get(lang_col, '')).strip()
@@ -559,7 +572,22 @@ TABLES['import_ac_data']['aliases']['e2i222'] = 'case_id'
 
 
 def get_sid_to_field_map():
-    """Return the SID→model field mapping built from IID-SID-ITEM.csv."""
+    """Return the SID→model field mapping built from IID-SID-ITEM.csv.
+
+    Lazily re-runs expansion if the map is still empty (e.g. first call came
+    before Django was fully configured).
+    """
+    if not _SID_TO_FIELD:
+        try:
+            import django
+            if not django.apps.apps.ready:
+                django.setup()
+        except Exception:
+            pass
+        try:
+            _expand_ac_aliases()
+        except Exception:
+            pass
     return dict(_SID_TO_FIELD)
 
 

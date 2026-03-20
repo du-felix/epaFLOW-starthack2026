@@ -226,14 +226,25 @@ def _is_ac_ei_format(df):
 
 
 def _normalize_ac_ei_columns(df):
-    """Normalize E2_I_222 (E3_I_0889)(STRING) -> e2i222 column names for Data-3."""
+    """Normalize E2_I_222 (E3_I_0889)(STRING) -> e2i222 column names for Data-3.
+
+    Also handles duplicate columns like E2_I_166_1 / E2_I_166_2 (numbered
+    suffix added by the export tool when a column appears more than once).
+    Drops ZWrt_/ZDat_ prefix columns (SAP reference/date columns).
+    """
     rename = {}
     drop_cols = []
     seen_fields = {}
     for col in df.columns:
         col_str = str(col)
-        # Strip parenthetical suffixes: " (E3_I_0889)(STRING)"
+        # Drop SAP Z-value/Z-date reference columns
+        if re.match(r'^Z(?:Wrt|Dat)_', col_str, re.IGNORECASE):
+            drop_cols.append(col)
+            continue
+        # Strip parenthetical suffixes: " (E3_I_0889)(STRING)" " (intRef)"
         base = re.sub(r'\s*\([^)]+\)\s*(\([^)]+\))?', '', col_str).strip()
+        # Strip trailing duplicate index: _1, _2, _3 (added for repeated cols)
+        base = re.sub(r'_\d+$', '', base).strip()
         m = re.match(r'^E([02])_I_(\d+)$', base, re.IGNORECASE)
         if m:
             field = 'e' + m.group(1).lower() + 'i' + m.group(2)
@@ -764,6 +775,16 @@ def _get_column_mapping(df, table_name, had_no_headers):
         # If alias got some matches (even <50%), still use it before falling
         # through to infer — combine alias + infer
         if alias_mapping:
+            # For epaAC files with many EPA-numbered columns (Data-2 format),
+            # infer produces wrong matches — trust alias-only.
+            epa_col_count = sum(
+                1 for c in df.columns
+                if re.match(r'^EPA\d{4}', str(c), re.IGNORECASE)
+            )
+            if epa_col_count >= 20 and len(alias_mapping) >= 10:
+                confidences = {col: 1.0 for col in alias_mapping}
+                return alias_mapping, confidences, 'alias'
+
             # Try infer for the unmapped columns
             inferred, inf_conf = infer_columns(df, table_name=table_name)
             if inferred:
@@ -942,9 +963,13 @@ def _read_uploaded_file(uploaded_file):
     sep = _sniff_sep_from_text(text)
     df = pd.DataFrame()
     try:
-        df = pd.read_csv(io.StringIO(text), sep=sep, dtype=str, on_bad_lines='skip')
+        # Python engine handles quoted fields with embedded separators (e.g. "0;8")
+        df = pd.read_csv(io.StringIO(text), sep=sep, dtype=str, engine='python')
     except Exception:
-        return pd.DataFrame(), False
+        try:
+            df = pd.read_csv(io.StringIO(text), sep=sep, dtype=str, on_bad_lines='skip')
+        except Exception:
+            return pd.DataFrame(), False
 
     if len(df.columns) == 0:
         return pd.DataFrame(), False

@@ -4,10 +4,10 @@
 // ─────────────────────────────────────────────────────────────────────────────
 
 export const VIDEO = {
-  fps: 30,
+  fps: 55,
   width: 1920,
   height: 1080,
-  durationInFrames: 1950, // 65 seconds
+  durationInFrames: 1565, // ~28 seconds at 55fps
 };
 
 // ── Scene timing (start frame) ───────────────────────────────────────────────
