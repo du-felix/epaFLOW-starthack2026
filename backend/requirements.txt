@@ -1,37 +1,23 @@
-# epaCC Smart Health Data Mapping — backend dependencies
-# Install with: pip install -r requirements.txt
-
-# Web framework
-Django==6.0.3
-djangorestframework==3.16.1
-django-cors-headers==4.9.0
 asgiref==3.11.1
-sqlparse==0.5.5
-
-# Data processing
-pandas==3.0.1
-numpy==2.4.3
-python-dateutil==2.9.0.post0
-six==1.17.0
-
-# Excel support (.xlsx via openpyxl, legacy .xls via xlrd)
-openpyxl==3.1.5
-et_xmlfile==2.0.0
-xlrd==2.0.2
-
-# PDF extraction
-pdfplumber==0.11.9
-pdfminer.six==20251230
-pillow==12.1.1
-pypdfium2==5.6.0
-pycparser==3.0
+certifi==2026.2.25
 cffi==2.0.0
-
-# Security / utilities
-cryptography==46.0.5
 charset-normalizer==3.4.6
-python-dotenv==1.2.2
-tzdata==2025.3
-
-# Database (optional — SQLite is built-in, psycopg2 only needed for PostgreSQL)
-# psycopg2-binary==2.9.11
+cryptography==46.0.5
+Django==6.0.3
+django-cors-headers==4.9.0
+djangorestframework==3.16.1
+et_xmlfile==2.0.0
+idna==3.11
+numpy==2.4.3
+openpyxl==3.1.5
+pandas==3.0.1
+pdfminer.six==20251230
+pdfplumber==0.11.9
+pillow==12.1.1
+pycparser==3.0
+pypdfium2==5.6.0
+python-dateutil==2.9.0.post0
+requests==2.32.5
+six==1.17.0
+sqlparse==0.5.5
+urllib3==2.6.3
