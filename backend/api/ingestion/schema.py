@@ -634,6 +634,9 @@ def map_columns(source_columns, table_name):
     # columns that are already named correctly, e.g. after a pivot)
     valid_fields = set(aliases.values())
 
+    import re as _re
+    _DEDUP_RE = _re.compile(r'^(.+)_(\d+)$')
+
     mapping = {}
     for col in source_columns:
         key = col.strip().lower()
@@ -642,6 +645,15 @@ def map_columns(source_columns, table_name):
         elif col in valid_fields:
             # Column is already a valid target field name — map to itself
             mapping[col] = col
+        else:
+            # Dedup-suffix fallback: e0i009_2 → e0i009 (last-wins semantics)
+            m = _DEDUP_RE.match(key)
+            if m:
+                base = m.group(1)
+                if base in alias_lower:
+                    mapping[col] = alias_lower[base]
+                elif base in valid_fields:
+                    mapping[col] = base
 
     return mapping
 
