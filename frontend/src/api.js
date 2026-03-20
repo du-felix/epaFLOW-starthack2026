@@ -78,6 +78,14 @@ export async function getLlmStatus() {
   return request('/llm/status/')
 }
 
+export async function llmChat({ messages, model }) {
+  return request('/llm/chat/', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ messages, model }),
+  })
+}
+
 export async function runNursingAnalysis({ caseId, limit = 20 } = {}) {
   const params = new URLSearchParams()
   if (caseId) params.set('case_id', caseId)

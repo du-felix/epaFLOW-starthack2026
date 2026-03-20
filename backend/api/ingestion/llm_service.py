@@ -12,9 +12,18 @@ import requests
 logger = logging.getLogger(__name__)
 
 OLLAMA_URL = 'http://localhost:11434'
-# Try models in order — first available wins
-MODEL_PREFERENCES = ['deepseek-r1:14b', 'deepseek-r1:7b']
 _cached_model = None
+
+
+def get_installed_models():
+    """Return list of installed Ollama model names."""
+    try:
+        resp = requests.get(f'{OLLAMA_URL}/api/tags', timeout=3)
+        if resp.status_code == 200:
+            return [m['name'] for m in resp.json().get('models', [])]
+    except Exception:
+        pass
+    return []
 
 
 def _get_model():
@@ -22,22 +31,42 @@ def _get_model():
     global _cached_model
     if _cached_model:
         return _cached_model
+    models = get_installed_models()
+    if models:
+        _cached_model = models[0]
+        logger.info(f'LLM: using {_cached_model}')
+        return _cached_model
+    return None
+
+
+def chat_with_model(messages, model=None, timeout=60):
+    """Send a list of chat messages to Ollama and return the reply text.
+
+    Args:
+        messages: list of {"role": "user"|"assistant"|"system", "content": str}
+        model: model name to use; falls back to first installed model if None or not found
+        timeout: request timeout in seconds
+
+    Returns:
+        reply string, or None if Ollama unavailable
+    """
+    installed = get_installed_models()
+    if not installed:
+        return None
+    if model is None or model not in installed:
+        model = installed[0]
+        logger.info(f'Requested model not installed, using {model}')
     try:
-        resp = requests.get(f'{OLLAMA_URL}/api/tags', timeout=3)
+        resp = requests.post(
+            f'{OLLAMA_URL}/api/chat',
+            json={'model': model, 'messages': messages, 'stream': False,
+                  'options': {'temperature': 0.3, 'num_predict': 512}},
+            timeout=timeout,
+        )
         if resp.status_code == 200:
-            available = {m['name'] for m in resp.json().get('models', [])}
-            for pref in MODEL_PREFERENCES:
-                if pref in available:
-                    _cached_model = pref
-                    logger.info(f'LLM: using {pref}')
-                    return pref
-            # Use whatever is available
-            if available:
-                _cached_model = next(iter(available))
-                logger.info(f'LLM: using {_cached_model} (fallback)')
-                return _cached_model
-    except Exception:
-        pass
+            return resp.json().get('message', {}).get('content', '')
+    except Exception as e:
+        logger.debug(f'Chat failed: {e}')
     return None
 
 

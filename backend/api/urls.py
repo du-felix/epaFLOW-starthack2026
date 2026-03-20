@@ -13,6 +13,7 @@ urlpatterns = [
     path('accuracy-test/', views.run_accuracy_test),
     path('clinic-harmonize/', views.run_clinic_harmonization),
     path('llm/status/', views.llm_status),
+    path('llm/chat/', views.llm_chat),
     path('llm/nursing/', views.llm_nursing_analysis),
     path('llm/anomalies/', views.llm_anomaly_detection),
     # Upload → Normalize → Flag → Edit → Export workflow
@@ -31,7 +32,6 @@ urlpatterns = [
     path('export-mapped/<str:session_id>/<str:table_name>/', views.export_mapped),
     path('fields/<str:table_name>/', views.available_fields_view),
     path('save-to-db/', views.save_to_db_view),
-    path('export-sqlite/<str:session_id>/', views.export_sqlite_view),
     # API key management + external data access
     path('keys/', views.api_keys_view),
     path('data/', views.api_catalog_view),

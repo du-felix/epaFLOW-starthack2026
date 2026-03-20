@@ -2,13 +2,14 @@ import { useState, useCallback, useMemo, useRef } from 'react'
 import { uploadAndNormalize, editRow, bulkEdit, exportCleanUrl, exportClinicZipUrl, exportMegaUrl, exportSqliteUrl, reflagTable, saveToDb } from '../api'
 
 const TABLE_LABELS = {
+  case_data: 'Case Data',
+  import_ac_data: 'epaAC Assessments',
   import_labs_data: 'Lab Results',
   import_icd10_data: 'ICD-10 / OPS',
   import_device_motion_data: 'Device Motion (Hourly)',
   import_device_1hz_motion_data: 'Device Motion (1Hz)',
   import_medication_inpatient_data: 'Medications',
   import_nursing_daily_reports_data: 'Nursing Reports',
-  import_ac_data: 'epaAC Assessments',
 }
 
 const CLINIC_COLORS = ['#4f8cff', '#34d399', '#f59e42', '#ef4444', '#a78bfa', '#f472b6', '#facc15', '#38bdf8']

@@ -2,6 +2,8 @@ import { useState, useEffect } from 'react'
 import { runPipeline, runVerification, runCrossValidation, runRoundtripTest, runClinicHarmonization, runAccuracyTest, getImportLogs } from '../api'
 
 const TABLE_LABELS = {
+  case_data: 'Case Data',
+  import_ac_data: 'epaAC Assessments',
   import_labs_data: 'Lab Results',
   import_icd10_data: 'ICD-10 / OPS',
   import_device_motion_data: 'Device Motion (Hourly)',
@@ -11,6 +13,8 @@ const TABLE_LABELS = {
 }
 
 const ERROR_FILES = {
+  case_data: ['synth_cases.csv', 'synth_cases.xlsx'],
+  import_ac_data: ['synth_epaac.csv', 'synth_epaac.xlsx'],
   import_labs_data: ['synth_labs.csv', 'synth_labs.xlsx'],
   import_icd10_data: ['synth_cases_icd10_ops.csv', 'synth_cases_icd10_ops.xlsx'],
   import_device_motion_data: ['synth_device_motion_fall.csv', 'synth_device_motion_fall.xlsx'],
