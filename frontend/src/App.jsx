@@ -46,9 +46,7 @@ function App() {
     <div className="layout">
       <aside className="sidebar">
         <div className="sidebar-header">
-          <div className="logo">
-            <span className="logo-mark">epa</span><span className="logo-accent">FLOW</span>
-          </div>
+          <img src="/src/assets/logo.png" alt="epaFLOW" className="sidebar-logo" />
           <div className="logo-sub">Smart Health Data Mapping</div>
           <div className="logo-team">by team unicorn</div>
         </div>

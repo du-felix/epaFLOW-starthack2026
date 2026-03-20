@@ -78,16 +78,11 @@ body {
   border-bottom: 1px solid #30363d;
 }
 
-.logo {
-  font-size: 24px;
-  font-weight: 700;
-  letter-spacing: -0.5px;
-}
-.logo-mark {
-  color: #c9d1d9;
-}
-.logo-accent {
-  color: #58a6ff;
+.sidebar-logo {
+  width: 140px;
+  height: auto;
+  display: block;
+  margin-bottom: 6px;
 }
 .logo-sub {
   font-size: 11px;
