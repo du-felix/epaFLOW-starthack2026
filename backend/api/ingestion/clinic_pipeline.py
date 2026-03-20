@@ -30,7 +30,7 @@ CLINIC_DATA_DIR = os.path.join(
     'split_data_pat_case_altered',
 )
 
-# File types to process (skip epaAC-Data)
+# File types to process
 KNOWN_TYPES = {
     'icd_ops': 'import_icd10_data',
     'labs': 'import_labs_data',
@@ -38,9 +38,10 @@ KNOWN_TYPES = {
     'nursing': 'import_nursing_daily_reports_data',
     'device_1hz': 'import_device_1hz_motion_data',
     'device': 'import_device_motion_data',
+    'epaac-data': 'import_ac_data',
 }
 
-SKIP_TYPES = {'epaac-data'}
+SKIP_TYPES = set()
 
 
 def _parse_clinic_filename(filename):
@@ -57,11 +58,14 @@ def _parse_clinic_filename(filename):
     return None, None, ext
 
 
-def _read_clinic_file(filepath):
+def _read_clinic_file(filepath, dtype=None):
     """Read a clinic file, handling no-header cases.
 
     Returns (df, had_no_headers) where had_no_headers indicates the first row
     was data and we re-read with header=None.
+
+    Note: epaAC dual-header detection (German labels row 0 + E_I codes row 1)
+    is handled automatically inside read_file → _read_csv.
     """
     df = read_file(filepath)
     if len(df.columns) == 0:
@@ -162,6 +166,8 @@ def _normalize_and_collect(df, mapping, table_name, source_clinic, dry_run=False
     objects = []
     rows_ok = 0
     rows_failed = 0
+    flagged_rows = []  # captures failed/warned rows for UI display
+    MAX_FLAGGED = 200
 
     for _, row in df.iterrows():
         # Keep original column types as keys (int for no-header, str otherwise)
@@ -173,7 +179,21 @@ def _normalize_and_collect(df, mapping, table_name, source_clinic, dry_run=False
 
         if not is_valid:
             rows_failed += 1
+            if len(flagged_rows) < MAX_FLAGGED:
+                flagged_rows.append({
+                    'data': {str(k): str(v) for k, v in row_dict.items()
+                             if v and str(v).strip()},
+                    'flags': issues,
+                })
             continue
+
+        # Capture rows that have warnings (valid but flagged)
+        if issues and len(flagged_rows) < MAX_FLAGGED:
+            flagged_rows.append({
+                'data': {str(k): str(v) for k, v in normalized.items()
+                         if v is not None and str(v).strip()},
+                'flags': issues,
+            })
 
         # Add source_clinic
         normalized['source_clinic'] = source_clinic
@@ -203,8 +223,19 @@ def _normalize_and_collect(df, mapping, table_name, source_clinic, dry_run=False
         except Exception as e:
             rows_failed += 1
             logger.debug(f'Row build error: {e}')
+            if len(flagged_rows) < MAX_FLAGGED:
+                flagged_rows.append({
+                    'data': {str(k): str(v) for k, v in normalized.items()
+                             if v is not None and str(v).strip()},
+                    'flags': [{'type': 'build_error', 'severity': 'error',
+                                'detail': str(e)}],
+                })
 
-    return objects, {'rows_ok': rows_ok, 'rows_failed': rows_failed}
+    return objects, {
+        'rows_ok': rows_ok,
+        'rows_failed': rows_failed,
+        'flagged_rows': flagged_rows,
+    }
 
 
 def _build_confidence_breakdown(confidences):
@@ -334,6 +365,7 @@ def run_clinic_harmonization(dry_run=False, verbose=False):
                 'method': None,
                 'rows_inserted': 0,
                 'rows_failed': 0,
+                'flagged_rows': [],
                 'mapping_confidence': 0.0,
                 'unmapped_columns': [],
                 'alerts': [],
@@ -341,7 +373,7 @@ def run_clinic_harmonization(dry_run=False, verbose=False):
 
             try:
                 # Read file
-                df, had_no_headers = _read_clinic_file(filepath)
+                df, had_no_headers = _read_clinic_file(filepath, dtype=dtype)
                 if df.empty:
                     file_result['status'] = 'empty'
                     file_result['alerts'].append('File is empty or unreadable')
@@ -447,6 +479,7 @@ def run_clinic_harmonization(dry_run=False, verbose=False):
 
                 file_result['rows_inserted'] = stats['rows_ok']
                 file_result['rows_failed'] = stats['rows_failed']
+                file_result['flagged_rows'] = stats['flagged_rows']
                 file_result['status'] = 'ok' if not dry_run else 'dry_run'
 
                 results['summary']['total_rows_inserted'] += stats['rows_ok']

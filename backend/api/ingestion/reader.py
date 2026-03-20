@@ -1,8 +1,77 @@
 """File reading: CSV (with separator sniffing), XLSX, PDF."""
 import csv
 import io
+import re
 
 import pandas as pd
+
+# Matches the primary E_I code at the start of a header cell, e.g.:
+#   'E2_I_226'  or  'E2_I_222 (E3_I_0889)(STRING)'
+_EI_HEADER_RE = re.compile(r'^(E[02])_I_(\d+)', re.IGNORECASE)
+
+
+def _normalize_ei_col(raw):
+    """Normalise a dual-header E_I cell to a model field name.
+
+    'E2_I_226'                      → 'e2i226'
+    'E0_I_001 (E3_I_0889)(STRING)'  → 'e0i001'
+    Returns None if no E_I code is present.
+    """
+    m = _EI_HEADER_RE.match(str(raw).strip())
+    if not m:
+        return None
+    prefix = m.group(1).lower().replace('_', '')   # 'e2' or 'e0'
+    return f'{prefix}i{m.group(2)}'
+
+
+def _try_read_epaac_two_row(path, sep):
+    """Try to read an epaAC CSV that has a two-row header structure.
+
+    Row 0 — German verbose labels (used as pandas header by default)
+    Row 1 — E_I codes (e.g. E2_I_226, E0_I_001)
+    Row 2+ — Actual data
+
+    Detects the structure by checking whether row 1 contains a majority
+    of E_I-pattern cells.  If detected, returns a DataFrame whose columns
+    are the normalised E_I names ('e2i226', 'e0i001', …).
+
+    Returns None if the structure is not detected.
+    """
+    for enc in ('utf-8', 'latin-1'):
+        try:
+            raw = pd.read_csv(path, sep=sep, dtype=str, header=None,
+                              encoding=enc, on_bad_lines='skip')
+            break
+        except Exception:
+            raw = None
+    if raw is None or len(raw) < 3:
+        return None
+
+    ei_row = raw.iloc[1]
+    ei_hits = sum(1 for v in ei_row if _EI_HEADER_RE.match(str(v).strip()))
+    # Require at least 10 E_I hits and ≥ 40% of columns
+    if ei_hits < max(10, len(ei_row) * 0.4):
+        return None
+
+    german_row = raw.iloc[0]
+    seen = {}
+    new_cols = []
+    for i, (ei_val, de_val) in enumerate(zip(ei_row, german_row)):
+        norm = _normalize_ei_col(ei_val)
+        if norm is None:
+            # Fall back to the German label for this column
+            norm = str(de_val).strip().lower() or f'col_{i}'
+        # Deduplicate: e0i009_2, e0i009_3, … for repeated codes
+        if norm in seen:
+            seen[norm] += 1
+            norm = f'{norm}_{seen[norm]}'
+        else:
+            seen[norm] = 1
+        new_cols.append(norm)
+
+    data = raw.iloc[2:].copy()
+    data.columns = new_cols
+    return data.reset_index(drop=True)
 
 
 def read_file(path):
@@ -22,8 +91,18 @@ def read_file(path):
 
 
 def _read_csv(path):
-    """Read CSV with auto-detected separator."""
+    """Read CSV with auto-detected separator.
+
+    Automatically detects the epaAC dual-header format (German labels in row 0,
+    E_I codes in row 1) and normalises column names to 'e2i226' style when found.
+    """
     sep = _sniff_separator(path)
+
+    # Try dual-header detection first (epaAC Data-3 format)
+    df2 = _try_read_epaac_two_row(path, sep)
+    if df2 is not None:
+        return df2
+
     try:
         return pd.read_csv(path, sep=sep, dtype=str, encoding='utf-8',
                            on_bad_lines='skip')

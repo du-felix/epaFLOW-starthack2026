@@ -435,10 +435,12 @@ TABLES = {
             'fallid',
             # Format 2
             'epa0001', 'patfal',
-            # Format 3/4
+            # Format 3/4 (raw column names)
             'einschidfall', 'einschdat', 'instrvers', 'einschätzungstyp',
-            # Format Data-3 (E_I column naming)
+            # Format Data-3: raw E_I column naming (before normalisation)
             'e2_i_226', 'e0_i_001',
+            # Format Data-3: normalised E_I names (after reader normalisation)
+            'e2i226', 'e0i001', 'e2i222', 'e2i223', 'e2i224',
             # Format 5 (encrypted) — detected via content-based fallback
         },
     },
@@ -487,6 +489,22 @@ def _expand_ac_aliases():
 
     ac = TABLES['import_ac_data']['aliases']
 
+    # 0. Identity aliases for every eXiYYY model field so that already-normalised
+    #    column names (e.g. 'e2i226' after two-row header parsing) map to themselves.
+    #    Also add the raw E_I form 'e2_i_226' for completeness.
+    import re as _re
+    _field_re = _re.compile(r'^(e[02])i(\d+)$')
+    for _f in model_fields:
+        _m = _field_re.match(_f)
+        if not _m:
+            continue
+        if _f not in ac:
+            ac[_f] = _f
+        # raw form with underscores: e2_i_226
+        _raw = f'{_m.group(1)}_i_{_m.group(2)}'
+        if _raw not in ac:
+            ac[_raw] = _f
+
     # 1. EPA numeric codes: EPAnnnn → E0I/E2I
     for num in range(0, 300):
         epa = f'epa{num:04d}'
@@ -530,6 +548,14 @@ def _expand_ac_aliases():
         field = prefix + num
         if field not in model_fields:
             continue
+
+        # Identity aliases: 'e2i226' → 'e2i226' and 'e2_i_226' → 'e2i226'
+        # These let map_columns handle columns already named in E_I format.
+        if field not in ac:
+            ac[field] = field
+        raw_ei = f'e{m.group(1)}_i_{num}'  # e.g. 'e2_i_226'
+        if raw_ei not in ac:
+            ac[raw_ei] = field
 
         # Add SID code as alias (e.g. "00_14" → "e0i014")
         sid_val = str(row.get('ItmSID', '')).strip()
