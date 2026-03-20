@@ -951,14 +951,20 @@ def _read_uploaded_file(uploaded_file):
         return (df, False) if not df.empty else (pd.DataFrame(), False)
 
     # CSV — sniff encoding + separator
-    for encoding in ('utf-8', 'utf-8-sig', 'latin-1', 'cp1252'):
+    # Decode strictly (no errors='replace') so a wrong encoding raises and we
+    # fall through to the next candidate instead of silently mangling ä/ö/ü/ß.
+    text = None
+    for encoding in ('utf-8-sig', 'utf-8', 'cp1252', 'latin-1'):
         try:
-            text = content.decode(encoding, errors='replace')
+            text = content.decode(encoding, errors='strict')
             break
-        except Exception:
+        except (UnicodeDecodeError, Exception):
             continue
-    else:
-        return pd.DataFrame(), False
+    if text is None:
+        # Last resort: latin-1 is a superset of the byte range 0x00-0xFF,
+        # so it never raises — use it as a guaranteed fallback.
+        text = content.decode('latin-1', errors='replace')
+
 
     sep = _sniff_sep_from_text(text)
     df = pd.DataFrame()

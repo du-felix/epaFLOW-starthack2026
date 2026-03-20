@@ -4615,26 +4615,40 @@ h3 {
   border-top: 1px solid rgba(232, 113, 10, 0.15);
 }
 .nf-file-unmapped {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 6px;
-  padding: 6px 12px;
   border-top: 1px solid var(--border-light);
   background: var(--bg);
 }
-.nf-file-unmapped-label {
+.nf-file-unmapped-toggle {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  padding: 6px 12px;
+  background: none;
+  border: none;
+  cursor: pointer;
   font-size: 11px;
   font-weight: 600;
   color: var(--text3);
-  white-space: nowrap;
+  text-align: left;
+  transition: color 0.15s;
 }
-.nf-file-unmapped code {
+.nf-file-unmapped-toggle:hover {
+  color: var(--text2);
+}
+.nf-file-unmapped-body {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 4px 12px 8px;
+}
+.nf-file-unmapped-body code {
   font-size: 11px;
   background: var(--border-light);
   padding: 1px 6px;
   border-radius: 3px;
   color: var(--text2);
+  font-family: inherit;
 }
 
 /* ═══════════════════════════════════════════
