@@ -1987,6 +1987,40 @@ def save_session_to_db(session_id, clean_only=True):
     except Exception as e:
         logger.warning('Failed to upsert Clinic entries: %s', e)
 
+    # Save derived case_data
+    try:
+        from api.models import CaseData
+        case_rows = _derive_case_data(session)
+        case_fields = {
+            f.name for f in CaseData._meta.get_fields()
+            if hasattr(f, 'column') and f.name != 'id'
+        }
+        case_objects = []
+        for row in case_rows:
+            kwargs = {
+                k: v for k, v in row.items()
+                if k in case_fields and v is not None and str(v).strip()
+            }
+            try:
+                case_objects.append(CaseData(**kwargs))
+            except Exception as e:
+                logger.warning('Failed to build CaseData object: %s', e)
+        if case_objects:
+            try:
+                CaseData.objects.bulk_create(case_objects, ignore_conflicts=True)
+                tables_affected.append('case_data')
+                total_inserted += len(case_objects)
+                results['case_data'] = {
+                    'inserted': len(case_objects),
+                    'failed': 0,
+                    'total_rows': len(case_rows),
+                    'clean_rows': len(case_rows),
+                }
+            except Exception as e:
+                logger.error('bulk_create failed for case_data: %s', e)
+    except Exception as e:
+        logger.warning('Could not save case_data: %s', e)
+
     # Compute overall clean/corrupted counts
     total_rows_all = sum(
         len(table_data['rows']) for table_data in session['tables'].values()
