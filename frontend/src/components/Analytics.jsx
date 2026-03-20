@@ -14,6 +14,15 @@ const TABLE_LABELS = {
 
 const STATUS_LABELS = { ok: "Success", warning: "Warning", error: "Failed" };
 
+const RUN_TYPE_COLORS = {
+  "Error Pipeline": "#2563eb",
+  Verification: "#16a34a",
+  "Cross-Validation": "#ca8a04",
+  "Round-Trip Test": "#7c3aed",
+  "Clinic Harmonization": "#0891b2",
+  "File Upload": "#e85d04",
+};
+
 export default function Analytics() {
   const [data, setData] = useState(null);
   const [dbStats, setDbStats] = useState(null);
