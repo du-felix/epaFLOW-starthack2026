@@ -478,11 +478,6 @@ export default function Pipeline() {
               <div className="card-list">
                 {[
                   {
-                    key: "ground_truth",
-                    title: "Ground Truth vs DB",
-                    icon: "GT",
-                  },
-                  {
                     key: "cross_table_joins",
                     title: "Cross-Table Joins",
                     icon: "JN",
