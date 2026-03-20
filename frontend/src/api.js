@@ -198,6 +198,10 @@ export async function generateApiKey(label = '') {
   })
 }
 
+export async function deleteApiKey(id) {
+  return request(`/keys/${id}/`, { method: 'DELETE' })
+}
+
 export function dataEndpointUrl(tableName, apiKey, format = 'json') {
   return `${API_URL}/data/${tableName}/?api_key=${apiKey}&format=${format}`
 }

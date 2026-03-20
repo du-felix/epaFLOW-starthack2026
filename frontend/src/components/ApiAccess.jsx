@@ -1,5 +1,5 @@
 import { useState, useEffect } from 'react'
-import { listApiKeys, generateApiKey, dataEndpointUrl } from '../api'
+import { listApiKeys, generateApiKey, deleteApiKey, dataEndpointUrl } from '../api'
 
 const TABLES = [
   { key: 'case_data', label: 'Case Data' },
@@ -39,6 +39,7 @@ export default function ApiAccess() {
   const [newKey, setNewKey] = useState(null)
   const [error, setError] = useState('')
   const [previewTable, setPreviewTable] = useState(TABLES[0].key)
+  const [deleting, setDeleting] = useState(null)
 
   useEffect(() => {
     listApiKeys()
@@ -60,6 +61,17 @@ export default function ApiAccess() {
       setError(e.message)
     }
     setGenerating(false)
+  }
+
+  const handleDelete = async (id) => {
+    setDeleting(id)
+    try {
+      await deleteApiKey(id)
+      setKeys(prev => prev.filter(k => k.id !== id))
+    } catch (e) {
+      setError(e.message)
+    }
+    setDeleting(null)
   }
 
   const exampleKey = newKey?.key || (keys.length ? `YOUR_API_KEY` : `YOUR_API_KEY`)
@@ -114,6 +126,14 @@ export default function ApiAccess() {
                   <span className="ak-key-preview">{k.key_preview}</span>
                 </div>
                 <span className="ak-key-date">{new Date(k.created_at).toLocaleDateString()}</span>
+                <button
+                  className="btn small outline ak-delete-btn"
+                  onClick={() => handleDelete(k.id)}
+                  disabled={deleting === k.id}
+                  title="Delete key"
+                >
+                  {deleting === k.id ? '…' : '✕'}
+                </button>
               </div>
             ))}
           </div>
