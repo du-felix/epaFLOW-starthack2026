@@ -133,8 +133,26 @@ function App() {
         <div style={activeTab !== 'import' ? { display: 'none' } : undefined}>
           <ImportPipeline onRunningChange={setImportRunning} />
         </div>
-        {activeTab === 'normalize' && show('normalize') && <NormalizeFlag />}
-        {activeTab === 'mapping' && show('mapping') && <MappingView />}
+        {show('normalize') && (
+          <div style={activeTab !== 'normalize' ? { display: 'none' } : undefined}>
+            <NormalizeFlag />
+          </div>
+        )}
+        {show('mapping') && (
+          <div style={activeTab !== 'mapping' ? { display: 'none' } : undefined}>
+            <MappingView />
+          </div>
+        )}
+        {show('db') && (
+          <div style={activeTab !== 'db' ? { display: 'none' } : undefined}>
+            <DbViewer />
+          </div>
+        )}
+        {show('analytics') && (
+          <div style={activeTab !== 'analytics' ? { display: 'none' } : undefined}>
+            <Analytics />
+          </div>
+        )}
         {show('validation') && (
           <div style={activeTab !== 'validation' ? { display: 'none' } : undefined}>
             <Validation onRunningChange={setValidationRunning} />
@@ -145,11 +163,21 @@ function App() {
             <Pipeline onRunningChange={setPipelineRunning} />
           </div>
         )}
-        {activeTab === 'ai' && show('ai') && <AiIntegration />}
-        {activeTab === 'analytics' && show('analytics') && <Analytics />}
-        {activeTab === 'api' && show('api') && <ApiAccess />}
-        {activeTab === 'db' && show('db') && <DbViewer />}
-        {activeTab === 'errors' && show('errors') && <ErrorLogViewer onCountChange={setErrorCount} />}
+        {show('ai') && (
+          <div style={activeTab !== 'ai' ? { display: 'none' } : undefined}>
+            <AiIntegration />
+          </div>
+        )}
+        {show('api') && (
+          <div style={activeTab !== 'api' ? { display: 'none' } : undefined}>
+            <ApiAccess />
+          </div>
+        )}
+        {show('errors') && (
+          <div style={activeTab !== 'errors' ? { display: 'none' } : undefined}>
+            <ErrorLogViewer onCountChange={setErrorCount} />
+          </div>
+        )}
       </main>
       {show('chatbot') && <ChatWidget />}
       {showSettings && (
