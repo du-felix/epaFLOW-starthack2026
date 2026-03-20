@@ -678,6 +678,15 @@ def api_keys_view(request):
     return Response({'keys': keys})
 
 
+@api_view(['DELETE'])
+def api_key_delete_view(request, pk):
+    try:
+        ApiKey.objects.get(pk=pk).delete()
+        return Response({'deleted': pk})
+    except ApiKey.DoesNotExist:
+        return Response({'error': 'Not found'}, status=404)
+
+
 @api_view(['GET'])
 def api_data_view(request, table_name):
     if not _auth_api_key(request):

@@ -1848,7 +1848,7 @@ def save_session_to_db(session_id, clean_only=True):
     Returns dict with per-table insert counts and totals, or error dict.
     """
     from api.models import (
-        CaseClinicMap,
+        CaseClinicMap, CaseData,
         ImportAcData, ImportLabsData, ImportIcd10Data,
         ImportDeviceMotionData, ImportDevice1HzMotionData,
         ImportMedicationInpatientData, ImportNursingDailyReportsData,
@@ -1970,6 +1970,44 @@ def save_session_to_db(session_id, clean_only=True):
     # Serialize clinic_breakdown sets to lists
     for c in clinic_breakdown:
         clinic_breakdown[c]['tables'] = sorted(clinic_breakdown[c]['tables'])
+
+    # Save derived case_data rows to CaseData model
+    try:
+        case_rows = _derive_case_data(session)
+        # Map derived fields to CaseData model columns
+        _CASE_FIELD_MAP = {
+            'case_id': 'e2i222',
+            'admission_date': 'e2i223',
+            'discharge_date': 'e2i228',
+            'primary_icd10_code': 'icd',
+            'patient_id': 'patient_id',
+            'lastname': 'lastname',
+            'firstname': 'firstname',
+            'gender': 'gender',
+            'date_of_birth': 'date_of_birth',
+            'age_years': 'age_years',
+            'type_of_stay': 'type_of_stay',
+            'drg_name': 'drg_name',
+            'reclining_type': 'reclining_type',
+            'state': 'state',
+        }
+        cd_objects = []
+        for row in case_rows:
+            kwargs = {}
+            for src, dst in _CASE_FIELD_MAP.items():
+                val = row.get(src)
+                if val is not None and val != '':
+                    kwargs[dst] = val
+            if kwargs:
+                cd_objects.append(CaseData(**kwargs))
+        if cd_objects:
+            CaseData.objects.bulk_create(cd_objects, ignore_conflicts=True)
+            results['case_data'] = {'inserted': len(cd_objects), 'failed': 0,
+                                    'total_rows': len(cd_objects), 'clean_rows': len(cd_objects)}
+            total_inserted += len(cd_objects)
+            tables_affected.append('case_data')
+    except Exception as e:
+        logger.warning('Failed to save case_data: %s', e)
 
     # Upsert Clinic registry entries
     try:

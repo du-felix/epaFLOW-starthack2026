@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useState, useRef } from 'react'
 import { runValidation } from '../api'
 
 const TABLE_LABELS = {
@@ -12,25 +12,33 @@ const TABLE_LABELS = {
   import_nursing_daily_reports_data: 'Nursing Reports',
 }
 
-export default function Validation() {
+export default function Validation({ onRunningChange }) {
   const [running, setRunning] = useState(false)
   const [result, setResult] = useState(null)
   const [error, setError] = useState('')
   const [expandedPipeline, setExpandedPipeline] = useState(null)
   const [expandedCheck, setExpandedCheck] = useState(null)
+  const abortRef = useRef(null)
 
   const handleRun = async () => {
+    const controller = new AbortController()
+    abortRef.current = controller
     setRunning(true)
     setError('')
     setResult(null)
+    onRunningChange?.(true)
     try {
-      const res = await runValidation()
+      const res = await runValidation(controller.signal)
       setResult(res)
     } catch (e) {
-      setError(e.message)
+      if (e.name !== 'AbortError') setError(e.message)
     }
+    abortRef.current = null
     setRunning(false)
+    onRunningChange?.(false)
   }
+
+  const handleCancel = () => abortRef.current?.abort()
 
   const ps = result?.pipeline_summary
   const cd = result?.checkdata
@@ -49,6 +57,9 @@ export default function Validation() {
         <button className="btn primary" onClick={handleRun} disabled={running}>
           {running ? 'Running validation...' : 'Run Validation Tests'}
         </button>
+        {running && (
+          <button className="btn outline small ip-cancel-btn" onClick={handleCancel}>Cancel</button>
+        )}
         {running && <LoadingBar />}
       </div>
 

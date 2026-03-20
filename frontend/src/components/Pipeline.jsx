@@ -1,46 +1,6 @@
-import { useState, useEffect } from "react";
-import {
-  runVerification,
-  runCrossValidation,
-  getImportLogs,
-} from "../api";
+import { useState, useEffect, useRef } from "react";
+import { runVerification, runCrossValidation, getImportLogs } from '../api'
 
-const TABLE_LABELS = {
-  case_data: "Case Data",
-  import_ac_data: "epaAC Assessments",
-  import_labs_data: "Lab Results",
-  import_icd10_data: "ICD-10 / OPS",
-  import_device_motion_data: "Device Motion (Hourly)",
-  import_device_1hz_motion_data: "Device Motion (1Hz)",
-  import_medication_inpatient_data: "Medications",
-  import_nursing_daily_reports_data: "Nursing Reports",
-};
-
-const ERROR_FILES = {
-  case_data: ["synth_cases.csv", "synth_cases.xlsx"],
-  import_ac_data: ["synth_epaac.csv", "synth_epaac.xlsx"],
-  import_labs_data: ["synth_labs.csv", "synth_labs.xlsx"],
-  import_icd10_data: [
-    "synth_cases_icd10_ops.csv",
-    "synth_cases_icd10_ops.xlsx",
-  ],
-  import_device_motion_data: [
-    "synth_device_motion_fall.csv",
-    "synth_device_motion_fall.xlsx",
-  ],
-  import_device_1hz_motion_data: [
-    "synth_device_raw_1hz_motion_fall.csv",
-    "synth_device_raw_1hz_motion_fall.xlsx",
-  ],
-  import_medication_inpatient_data: [
-    "synth_medication_raw_inpatient.csv",
-    "synth_medication_raw_inpatient.xlsx",
-  ],
-  import_nursing_daily_reports_data: [
-    "synth_nursing_daily_reports.csv",
-    "synth_nursing_daily_reports.xlsx",
-  ],
-};
 
 const TABS = [
   {
@@ -73,8 +33,17 @@ const TABS = [
   },
 ];
 
-export default function Pipeline() {
+export default function Pipeline({ onRunningChange }) {
   const [activeTab, setActiveTab] = useState("verify");
+
+  const abortRefs = useRef({})
+  const makeAbort = (key) => {
+    const controller = new AbortController()
+    abortRefs.current[key] = controller
+    return controller
+  }
+  const cancelRun = (key) => abortRefs.current[key]?.abort()
+  const clearAbort = (key) => { abortRefs.current[key] = null }
 
   const [verifying, setVerifying] = useState(false);
   const [verifyResult, setVerifyResult] = useState(null);
@@ -99,30 +68,36 @@ export default function Pipeline() {
   }, []);
 
   const handleVerify = async () => {
+    const { signal } = makeAbort("verify");
     setVerifying(true);
     setVerifyError("");
     setVerifyResult(null);
+    onRunningChange?.(true);
     try {
-      const res = await runVerification();
-      setVerifyResult(res);
+      setVerifyResult(await runVerification(signal));
     } catch (e) {
-      setVerifyError(e.message);
+      if (e.name !== "AbortError") setVerifyError(e.message);
     }
+    clearAbort("verify");
     setVerifying(false);
+    onRunningChange?.(false);
     refreshLogs();
   };
 
   const handleCrossValidate = async () => {
+    const { signal } = makeAbort("cross");
     setValidating(true);
     setCvError("");
     setCvResult(null);
+    onRunningChange?.(true);
     try {
-      const res = await runCrossValidation();
-      setCvResult(res);
+      setCvResult(await runCrossValidation(signal));
     } catch (e) {
-      setCvError(e.message);
+      if (e.name !== "AbortError") setCvError(e.message);
     }
+    clearAbort("cross");
     setValidating(false);
+    onRunningChange?.(false);
     refreshLogs();
   };
 
@@ -155,6 +130,8 @@ export default function Pipeline() {
         ))}
       </div>
 
+
+
       {/* ─── Tab: Verification ─── */}
       {activeTab === "verify" && (
         <div className="tab-content">
@@ -166,19 +143,29 @@ export default function Pipeline() {
                 against the source to verify correctness.
               </p>
             </div>
-            <button
-              className="btn secondary"
-              disabled={verifying}
-              onClick={handleVerify}
-            >
-              {verifying ? (
-                <>
-                  <span className="btn-spinner" /> Verifying...
-                </>
-              ) : (
-                "Run Verification"
+            <div className="ip-export-btn-group">
+              <button
+                className="btn secondary"
+                disabled={verifying}
+                onClick={handleVerify}
+              >
+                {verifying ? (
+                  <>
+                    <span className="btn-spinner" /> Verifying...
+                  </>
+                ) : (
+                  "Run Verification"
+                )}
+              </button>
+              {verifying && (
+                <button
+                  className="btn outline small ip-cancel-btn"
+                  onClick={() => cancelRun("verify")}
+                >
+                  Cancel
+                </button>
               )}
-            </button>
+            </div>
           </div>
 
           {verifying && (
@@ -395,19 +382,29 @@ export default function Pipeline() {
                 checks.
               </p>
             </div>
-            <button
-              className="btn secondary"
-              disabled={validating}
-              onClick={handleCrossValidate}
-            >
-              {validating ? (
-                <>
-                  <span className="btn-spinner" /> Validating...
-                </>
-              ) : (
-                "Run Cross-Validation"
+            <div className="ip-export-btn-group">
+              <button
+                className="btn secondary"
+                disabled={validating}
+                onClick={handleCrossValidate}
+              >
+                {validating ? (
+                  <>
+                    <span className="btn-spinner" /> Validating...
+                  </>
+                ) : (
+                  "Run Cross-Validation"
+                )}
+              </button>
+              {validating && (
+                <button
+                  className="btn outline small ip-cancel-btn"
+                  onClick={() => cancelRun("cross")}
+                >
+                  Cancel
+                </button>
               )}
-            </button>
+            </div>
           </div>
 
           {validating && (
@@ -649,60 +646,6 @@ function AccuracyBar({ pct, label }) {
         <div className="accuracy-fill" style={{ width: `${pct}%` }} />
       </div>
       <span className="accuracy-label">{label}</span>
-    </div>
-  );
-}
-
-function MiniTable({ rows, cols, variant }) {
-  if (!rows?.length) return null;
-  const columns = cols || Object.keys(rows[0]);
-  return (
-    <div className="tbl-wrap">
-      <table className={`tbl ${variant === "error" ? "tbl-error" : ""}`}>
-        <thead>
-          <tr>
-            {columns.map((k) => (
-              <th key={k}>{k}</th>
-            ))}
-          </tr>
-        </thead>
-        <tbody>
-          {rows.map((row, i) => (
-            <tr key={i}>
-              {columns.map((k, j) => (
-                <td key={j}>{row[k] ?? ""}</td>
-              ))}
-            </tr>
-          ))}
-        </tbody>
-      </table>
-    </div>
-  );
-}
-
-function DataTable({ rows, variant }) {
-  if (!rows?.length) return null;
-  const cols = Object.keys(rows[0]);
-  return (
-    <div className="tbl-wrap">
-      <table className={`tbl ${variant === "error" ? "tbl-error" : ""}`}>
-        <thead>
-          <tr>
-            {cols.map((k) => (
-              <th key={k}>{k}</th>
-            ))}
-          </tr>
-        </thead>
-        <tbody>
-          {rows.map((row, i) => (
-            <tr key={i}>
-              {cols.map((k, j) => (
-                <td key={j}>{row[k] ?? ""}</td>
-              ))}
-            </tr>
-          ))}
-        </tbody>
-      </table>
     </div>
   );
 }

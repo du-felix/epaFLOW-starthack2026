@@ -3165,6 +3165,22 @@ h3 {
   display: flex;
   gap: 12px;
   flex-wrap: wrap;
+  align-items: center;
+}
+.ip-export-btn-group {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.ip-cancel-btn {
+  color: var(--text2);
+  border-color: var(--border);
+  font-size: 12px;
+  padding: 4px 10px !important;
+}
+.ip-cancel-btn:hover {
+  color: var(--danger, #e53935);
+  border-color: var(--danger, #e53935);
 }
 .ip-export-btn {
   display: inline-flex;
@@ -3746,6 +3762,21 @@ h3 {
   padding: 1px 5px;
   font-size: 11px;
   font-family: monospace;
+}
+
+/* ═══ Nav running indicator ═══ */
+.nav-running-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--primary);
+  display: inline-block;
+  animation: nav-pulse 1.2s ease-in-out infinite;
+  flex-shrink: 0;
+}
+@keyframes nav-pulse {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.4; transform: scale(0.7); }
 }
 
 /* ═══ Nav error badge ═══ */

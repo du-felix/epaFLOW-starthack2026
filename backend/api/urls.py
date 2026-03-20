@@ -34,6 +34,7 @@ urlpatterns = [
     path('save-to-db/', views.save_to_db_view),
     # API key management + external data access
     path('keys/', views.api_keys_view),
+    path('keys/<int:pk>/', views.api_key_delete_view),
     path('data/', views.api_catalog_view),
     path('data/<str:table_name>/', views.api_data_view),
     path('db/<str:table_name>/', views.db_table_view),
