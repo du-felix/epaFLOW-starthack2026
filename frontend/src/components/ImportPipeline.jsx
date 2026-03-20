@@ -580,40 +580,21 @@ export default function ImportPipeline() {
                             })}
                           </span>
                         </div>
-                        <div className="ip-history-stats">
-                          <span className="ip-history-clean">
-                            {(log.rows_inserted || 0).toLocaleString()} clean
-                          </span>
-                          {log.rows_failed > 0 && (
-                            <span className="ip-history-corrupt">
-                              {log.rows_failed.toLocaleString()} corrupt
-                            </span>
-                          )}
-                        </div>
-                        <div className="ip-history-bar-wrap">
-                          <div className="ip-history-bar">
-                            <div
-                              className="ip-history-bar-fill"
-                              style={{ width: `${pct}%` }}
-                            />
-                          </div>
-                          <span className="ip-history-pct">{pct}%</span>
-                        </div>
+                        <span className="ip-history-pct">{pct}%</span>
                       </div>
-                      {(clinics.length > 0 || tables.length > 0) && (
-                        <div className="ip-history-tags">
-                          {clinics.map((c) => (
-                            <span key={c} className="ip-history-tag clinic">
-                              {c}
-                            </span>
-                          ))}
-                          {tables.map((t) => (
-                            <span key={t} className="ip-history-tag table">
-                              {TABLE_LABELS[t] || t}
-                            </span>
-                          ))}
-                        </div>
-                      )}
+                      <div className="ip-history-tags">
+                        {clinics.length > 0
+                          ? clinics.map((c) => (
+                              <span key={c} className="ip-history-tag clinic">
+                                {c}
+                              </span>
+                            ))
+                          : tables.map((t) => (
+                              <span key={t} className="ip-history-tag table">
+                                {TABLE_LABELS[t] || t}
+                              </span>
+                            ))}
+                      </div>
                     </div>
                   );
                 })}

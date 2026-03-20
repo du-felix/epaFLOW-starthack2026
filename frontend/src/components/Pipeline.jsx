@@ -2,7 +2,6 @@ import { useState, useEffect } from "react";
 import {
   runVerification,
   runCrossValidation,
-  runRoundtripTest,
   getImportLogs,
 } from "../api";
 
@@ -72,20 +71,6 @@ const TABS = [
       </svg>
     ),
   },
-  {
-    id: "roundtrip",
-    label: "Round-Trip",
-    icon: (
-      <svg
-        viewBox="0 0 24 24"
-        fill="none"
-        stroke="currentColor"
-        strokeWidth="1.5"
-      >
-        <path d="M19.5 12c0-1.232-.046-2.453-.138-3.662a4.006 4.006 0 00-3.7-3.7 48.678 48.678 0 00-7.324 0 4.006 4.006 0 00-3.7 3.7c-.017.22-.032.441-.046.662M19.5 12l3-3m-3 3l-3-3m-12 3c0 1.232.046 2.453.138 3.662a4.006 4.006 0 003.7 3.7 48.656 48.656 0 007.324 0 4.006 4.006 0 003.7-3.7c.017-.22.032-.441.046-.662M4.5 12l3 3m-3-3l-3 3" />
-      </svg>
-    ),
-  },
 ];
 
 export default function Pipeline() {
@@ -100,11 +85,6 @@ export default function Pipeline() {
   const [cvResult, setCvResult] = useState(null);
   const [cvError, setCvError] = useState("");
   const [cvExpanded, setCvExpanded] = useState(null);
-
-  const [rtRunning, setRtRunning] = useState(false);
-  const [rtResult, setRtResult] = useState(null);
-  const [rtError, setRtError] = useState("");
-  const [rtExpanded, setRtExpanded] = useState(null);
 
   const [recentLogs, setRecentLogs] = useState([]);
 
@@ -146,20 +126,6 @@ export default function Pipeline() {
     refreshLogs();
   };
 
-  const handleRoundtrip = async () => {
-    setRtRunning(true);
-    setRtError("");
-    setRtResult(null);
-    try {
-      const res = await runRoundtripTest();
-      setRtResult(res);
-    } catch (e) {
-      setRtError(e.message);
-    }
-    setRtRunning(false);
-    refreshLogs();
-  };
-
   return (
     <div className="page">
       <div className="page-top">
@@ -184,9 +150,7 @@ export default function Pipeline() {
             {tab.id === "cross" && cvResult && (
               <span className="tab-dot done" />
             )}
-            {tab.id === "roundtrip" && rtResult && (
-              <span className="tab-dot done" />
-            )}
+
           </button>
         ))}
       </div>
@@ -478,11 +442,6 @@ export default function Pipeline() {
               <div className="card-list">
                 {[
                   {
-                    key: "ground_truth",
-                    title: "Ground Truth vs DB",
-                    icon: "GT",
-                  },
-                  {
                     key: "cross_table_joins",
                     title: "Cross-Table Joins",
                     icon: "JN",
@@ -623,210 +582,6 @@ export default function Pipeline() {
         </div>
       )}
 
-      {/* ─── Tab: Round-Trip ─── */}
-      {activeTab === "roundtrip" && (
-        <div className="tab-content">
-          <div className="section-header">
-            <div>
-              <h2>Round-Trip Proof</h2>
-              <p className="muted">
-                Generates clean data, corrupts it with real error patterns, runs
-                the pipeline, and verifies every recovered row matches the
-                original.
-              </p>
-            </div>
-            <button
-              className="btn primary"
-              disabled={rtRunning}
-              onClick={handleRoundtrip}
-            >
-              {rtRunning ? (
-                <>
-                  <span className="btn-spinner" /> Testing...
-                </>
-              ) : (
-                "Run Round-Trip Test"
-              )}
-            </button>
-          </div>
-
-          {rtRunning && (
-            <LoadingState text="Generating clean data, corrupting it, running pipeline, comparing..." />
-          )}
-          {rtError && <div className="banner err">{rtError}</div>}
-
-          {rtResult && (
-            <>
-              <div className="kpi-row">
-                <KPI
-                  value={`${rtResult.summary.overall_accuracy}%`}
-                  label="Cell Accuracy"
-                  accent={rtResult.summary.all_passed ? "green" : "red"}
-                />
-                <KPI
-                  value={`${rtResult.summary.tables_passed}/${rtResult.summary.tables_total}`}
-                  label="Tables Passed"
-                />
-                <KPI
-                  value={rtResult.summary.total_cells_compared.toLocaleString()}
-                  label="Cells Compared"
-                />
-                <KPI
-                  value={rtResult.summary.total_phantom_keys}
-                  label="Phantom Keys"
-                  accent={
-                    rtResult.summary.total_phantom_keys > 0 ? "red" : undefined
-                  }
-                />
-              </div>
-
-              <p className="info-line">
-                Pipeline converged in <strong>{rtResult.iterations}</strong>{" "}
-                iterations
-              </p>
-
-              <div className="card-list">
-                {Object.entries(rtResult.tables).map(([key, t]) => {
-                  const isOpen = rtExpanded === key;
-                  return (
-                    <div key={key} className="card">
-                      <div
-                        className="card-header"
-                        onClick={() => setRtExpanded(isOpen ? null : key)}
-                      >
-                        <div className="card-title-row">
-                          <h3>{t.label}</h3>
-                          <span className="card-meta">
-                            {t.clean_rows} clean {"\u2192"} {t.corrupted_rows}{" "}
-                            corrupted {"\u2192"} {t.db_rows} recovered
-                          </span>
-                        </div>
-                        <div className="card-badges">
-                          <span
-                            className={`accuracy-pill ${t.cell_accuracy >= 99 ? "high" : t.cell_accuracy >= 90 ? "med" : "low"}`}
-                          >
-                            {t.cell_accuracy}%
-                          </span>
-                          <span
-                            className={`pill ${t.phantom_keys === 0 ? "green" : "red"}`}
-                          >
-                            {t.phantom_keys === 0
-                              ? "No phantoms"
-                              : `${t.phantom_keys} phantom keys`}
-                          </span>
-                          <span
-                            className={`pill ${t.passed ? "green" : "red"}`}
-                          >
-                            {t.passed ? "PASSED" : "FAILED"}
-                          </span>
-                          <span className="chevron">
-                            {isOpen ? "\u25B2" : "\u25BC"}
-                          </span>
-                        </div>
-                      </div>
-
-                      {isOpen && (
-                        <div className="card-body">
-                          <div className="stat-grid">
-                            <div>
-                              <span className="stat-label">Clean rows</span>
-                              <span className="stat-val">{t.clean_rows}</span>
-                            </div>
-                            <div>
-                              <span className="stat-label">Corrupted rows</span>
-                              <span className="stat-val">
-                                {t.corrupted_rows}
-                              </span>
-                            </div>
-                            <div>
-                              <span className="stat-label">DB rows</span>
-                              <span className="stat-val">{t.db_rows}</span>
-                            </div>
-                            <div>
-                              <span className="stat-label">Clean keys</span>
-                              <span className="stat-val">{t.clean_keys}</span>
-                            </div>
-                            <div>
-                              <span className="stat-label">DB keys</span>
-                              <span className="stat-val">{t.db_keys}</span>
-                            </div>
-                            <div>
-                              <span className="stat-label">Overlap keys</span>
-                              <span className="stat-val">{t.overlap_keys}</span>
-                            </div>
-                            <div>
-                              <span className="stat-label">Recovery rate</span>
-                              <span className="stat-val">
-                                {t.recovery_rate}%
-                              </span>
-                            </div>
-                            <div>
-                              <span className="stat-label">Phantom keys</span>
-                              <span className="stat-val">{t.phantom_keys}</span>
-                            </div>
-                          </div>
-
-                          <AccuracyBar
-                            pct={t.cell_accuracy}
-                            label={`${t.matching_cells.toLocaleString()} / ${t.total_cells.toLocaleString()} cells match original`}
-                          />
-
-                          {t.phantom_samples?.length > 0 && (
-                            <div className="check-samples">
-                              <strong>Phantom key samples:</strong>{" "}
-                              {t.phantom_samples.join(", ")}
-                            </div>
-                          )}
-
-                          {t.mismatches?.length > 0 && (
-                            <div className="subsection">
-                              <h4>
-                                Mismatches{" "}
-                                <span className="muted">
-                                  ({t.wrong_cells} cells)
-                                </span>
-                              </h4>
-                              <div className="tbl-wrap">
-                                <table className="tbl">
-                                  <thead>
-                                    <tr>
-                                      <th>Key</th>
-                                      <th>Field</th>
-                                      <th>Original</th>
-                                      <th>DB</th>
-                                    </tr>
-                                  </thead>
-                                  <tbody>
-                                    {t.mismatches.map((m, i) => (
-                                      <tr key={i}>
-                                        <td>{m.key}</td>
-                                        <td>
-                                          <code>{m.field}</code>
-                                        </td>
-                                        <td className="cell-expected">
-                                          {m.clean || "\u2205"}
-                                        </td>
-                                        <td className="cell-got">
-                                          {m.db || "\u2205"}
-                                        </td>
-                                      </tr>
-                                    ))}
-                                  </tbody>
-                                </table>
-                              </div>
-                            </div>
-                          )}
-                        </div>
-                      )}
-                    </div>
-                  );
-                })}
-              </div>
-            </>
-          )}
-        </div>
-      )}
-
       {/* ── Recent Imports Log ── */}
       {recentLogs.length > 0 && (
         <div className="recent-imports">
@@ -844,7 +599,6 @@ export default function Pipeline() {
                           pipeline: "#2563eb",
                           verification: "#16a34a",
                           cross_validation: "#ca8a04",
-                          roundtrip: "#7c3aed",
                         }[log.run_type] || "#6b7280",
                     }}
                   />
