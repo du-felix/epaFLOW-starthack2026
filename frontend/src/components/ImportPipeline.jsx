@@ -595,16 +595,17 @@ export default function ImportPipeline() {
                         <span className="ip-history-pct">{pct}%</span>
                       </div>
                       <div className="ip-history-tags">
-                        {clinics.map((c) => (
-                          <span key={c} className="ip-history-tag clinic">
-                            {c}
-                          </span>
-                        ))}
-                        {tables.map((t) => (
-                          <span key={t} className="ip-history-tag table">
-                            {TABLE_LABELS[t] || t}
-                          </span>
-                        ))}
+                        {clinics.length > 0
+                          ? clinics.map((c) => (
+                              <span key={c} className="ip-history-tag clinic">
+                                {c}
+                              </span>
+                            ))
+                          : tables.map((t) => (
+                              <span key={t} className="ip-history-tag table">
+                                {TABLE_LABELS[t] || t}
+                              </span>
+                            ))}
                       </div>
                     </div>
                   );
