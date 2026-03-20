@@ -1,5 +1,6 @@
 import { useState, useEffect } from 'react'
 import './App.css'
+import epaFlowLogo from './assets/logo.png'
 import Pipeline from './components/Pipeline'
 import Analytics from './components/Analytics'
 import NormalizeFlag from './components/NormalizeFlag'
@@ -46,7 +47,7 @@ function App() {
     <div className="layout">
       <aside className="sidebar">
         <div className="sidebar-header">
-          <img src="/src/assets/logo.png" alt="epaFLOW" className="sidebar-logo" />
+          <img src={epaFlowLogo} alt="epaFLOW" className="sidebar-logo" />
           <div className="logo-sub">Smart Health Data Mapping</div>
           <div className="logo-team">by team unicorn</div>
         </div>
