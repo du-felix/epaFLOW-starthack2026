@@ -12,7 +12,7 @@ import {
   getImportLogs,
 } from "../api";
 
-const STEPS = ["Upload", "Review & Fix", "Column Mapping", "Export"];
+const STEPS = ["Upload", "Review", "Column Mapping & Fix", "Export"];
 
 const TABLE_LABELS = {
   import_labs_data: "Lab Results",
@@ -103,6 +103,7 @@ const DataRow = memo(function DataRow({
   onEditChange,
   onEditBlur,
   onEditKeyDown,
+  readOnly,
 }) {
   const hasError = row.flags.some((f) => f.severity === "error");
   const hasWarning = row.flags.some((f) => f.severity === "warning");
@@ -132,12 +133,15 @@ const DataRow = memo(function DataRow({
           <td
             key={f}
             className={`nf-td-field${flagged ? " nf-cell-flagged" : ""}${hasPending ? " nf-cell-pending" : ""}`}
-            onDoubleClick={() =>
-              onDoubleClick(
-                row.idx,
-                f,
-                hasPending ? pendingEdits[pendingKey] : val,
-              )
+            onDoubleClick={
+              readOnly
+                ? undefined
+                : () =>
+                    onDoubleClick(
+                      row.idx,
+                      f,
+                      hasPending ? pendingEdits[pendingKey] : val,
+                    )
             }
           >
             {isEditing ? (
@@ -564,48 +568,52 @@ export default function ImportPipeline() {
                   const tables = log.tables_affected || [];
                   return (
                     <div key={log.id} className="ip-history-row">
-                      <div className="ip-history-date">
-                        <span className="ip-history-day">
-                          {date.toLocaleDateString()}
-                        </span>
-                        <span className="ip-history-time">
-                          {date.toLocaleTimeString([], {
-                            hour: "2-digit",
-                            minute: "2-digit",
-                          })}
-                        </span>
-                      </div>
-                      <div className="ip-history-stats">
-                        <span className="ip-history-clean">
-                          {(log.rows_inserted || 0).toLocaleString()} clean
-                        </span>
-                        {log.rows_failed > 0 && (
-                          <span className="ip-history-corrupt">
-                            {log.rows_failed.toLocaleString()} corrupt
+                      <div className="ip-history-row-main">
+                        <div className="ip-history-date">
+                          <span className="ip-history-day">
+                            {date.toLocaleDateString()}
                           </span>
-                        )}
-                      </div>
-                      <div className="ip-history-bar-wrap">
-                        <div className="ip-history-bar">
-                          <div
-                            className="ip-history-bar-fill"
-                            style={{ width: `${pct}%` }}
-                          />
+                          <span className="ip-history-time">
+                            {date.toLocaleTimeString([], {
+                              hour: "2-digit",
+                              minute: "2-digit",
+                            })}
+                          </span>
                         </div>
-                        <span className="ip-history-pct">{pct}%</span>
-                      </div>
-                      <div className="ip-history-tags">
-                        {clinics.map((c) => (
-                          <span key={c} className="ip-history-tag clinic">
-                            {c}
+                        <div className="ip-history-stats">
+                          <span className="ip-history-clean">
+                            {(log.rows_inserted || 0).toLocaleString()} clean
                           </span>
-                        ))}
-                        {tables.map((t) => (
-                          <span key={t} className="ip-history-tag table">
-                            {TABLE_LABELS[t] || t}
-                          </span>
-                        ))}
+                          {log.rows_failed > 0 && (
+                            <span className="ip-history-corrupt">
+                              {log.rows_failed.toLocaleString()} corrupt
+                            </span>
+                          )}
+                        </div>
+                        <div className="ip-history-bar-wrap">
+                          <div className="ip-history-bar">
+                            <div
+                              className="ip-history-bar-fill"
+                              style={{ width: `${pct}%` }}
+                            />
+                          </div>
+                          <span className="ip-history-pct">{pct}%</span>
+                        </div>
                       </div>
+                      {(clinics.length > 0 || tables.length > 0) && (
+                        <div className="ip-history-tags">
+                          {clinics.map((c) => (
+                            <span key={c} className="ip-history-tag clinic">
+                              {c}
+                            </span>
+                          ))}
+                          {tables.map((t) => (
+                            <span key={t} className="ip-history-tag table">
+                              {TABLE_LABELS[t] || t}
+                            </span>
+                          ))}
+                        </div>
+                      )}
                     </div>
                   );
                 })}
@@ -712,17 +720,6 @@ export default function ImportPipeline() {
                   <span className="nf-stat-lbl">Warnings</span>
                 </div>
                 <div className="nf-stat-spacer" />
-                {Object.keys(pendingEdits).length > 0 && (
-                  <button
-                    className="btn primary small"
-                    onClick={applyAllEdits}
-                    disabled={saving}
-                  >
-                    {saving
-                      ? "Saving..."
-                      : `Apply ${Object.keys(pendingEdits).length} edits`}
-                  </button>
-                )}
               </div>
 
               <div className="nf-toolbar">
@@ -797,13 +794,14 @@ export default function ImportPipeline() {
                         key={row.idx}
                         row={row}
                         fields={fields}
-                        editingCell={editingCell}
-                        editValue={editValue}
-                        pendingEdits={pendingEdits}
-                        onDoubleClick={startEdit}
-                        onEditChange={(e) => setEditValue(e.target.value)}
-                        onEditBlur={saveEdit}
-                        onEditKeyDown={handleKeyDown}
+                        editingCell={null}
+                        editValue=""
+                        pendingEdits={{}}
+                        onDoubleClick={null}
+                        onEditChange={null}
+                        onEditBlur={null}
+                        onEditKeyDown={null}
+                        readOnly
                       />
                     ))}
                   </tbody>
@@ -1205,7 +1203,7 @@ export default function ImportPipeline() {
 
           <div className="ip-nav-bar">
             <button className="btn outline" onClick={() => setStep(1)}>
-              ← Back to Review
+              ← Back
             </button>
             <button className="btn primary" onClick={() => setStep(3)}>
               Continue to Export →
