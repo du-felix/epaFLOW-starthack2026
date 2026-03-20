@@ -2009,29 +2009,37 @@ h3 {
 }
 .nf-view-toggle {
   display: flex;
+  gap: 4px;
+  background: var(--bg);
   border: 1px solid var(--border);
-  border-radius: var(--radius);
-  overflow: hidden;
+  border-radius: calc(var(--radius) + 2px);
+  padding: 3px;
 }
 .nf-vt-btn {
-  padding: 6px 14px;
+  padding: 5px 14px;
   border: none;
-  background: var(--surface);
+  background: transparent;
   font-size: 12px;
   font-weight: 500;
+  color: var(--text2);
   cursor: pointer;
-  transition: all var(--transition);
-  border-right: 1px solid var(--border);
-}
-.nf-vt-btn:last-child {
-  border-right: none;
+  border-radius: var(--radius);
+  transition:
+    background var(--transition),
+    color var(--transition),
+    box-shadow var(--transition);
+  white-space: nowrap;
 }
 .nf-vt-btn:hover {
-  background: var(--bg);
+  background: var(--surface);
+  color: var(--text);
 }
 .nf-vt-btn.active {
-  background: var(--primary);
-  color: white;
+  background: var(--surface);
+  color: var(--text);
+  box-shadow:
+    0 1px 3px rgba(0, 0, 0, 0.08),
+    0 0 0 1px var(--border);
 }
 
 .nf-filters {
@@ -2980,6 +2988,124 @@ h3 {
 .ip-history-tag.table {
   background: var(--border-light);
   color: var(--text2);
+}
+
+/* Mode banner (step 2 / step 3) */
+.ip-mode-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 14px;
+  border-radius: var(--radius);
+  font-size: 13px;
+  font-weight: 500;
+  margin-bottom: 16px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  color: var(--text2);
+}
+.ip-mode-banner.clean {
+  background: #f0fdf4;
+  border-color: #b7dfc3;
+  color: #166534;
+}
+.ip-mode-banner.all {
+  background: var(--primary-light);
+  border-color: #c5d8f8;
+  color: #1e40af;
+}
+.ip-mode-change {
+  flex-shrink: 0;
+  padding: 3px 10px;
+  font-size: 12px;
+  font-weight: 500;
+  background: transparent;
+  border: 1px solid currentColor;
+  border-radius: var(--radius);
+  cursor: pointer;
+  opacity: 0.7;
+  transition: opacity 0.15s;
+  color: inherit;
+}
+.ip-mode-change:hover {
+  opacity: 1;
+}
+
+/* Row mode selection */
+.ip-mode-select {
+  margin: 20px 0 8px;
+}
+.ip-mode-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text2);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  margin: 0 0 10px;
+}
+.ip-mode-btns {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+.ip-mode-btn {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 14px 16px;
+  background: var(--surface);
+  border: 1.5px solid var(--border);
+  border-radius: var(--radius-lg);
+  cursor: pointer;
+  text-align: left;
+  transition:
+    border-color 0.15s,
+    box-shadow 0.15s,
+    background 0.15s;
+}
+.ip-mode-btn:hover {
+  border-color: var(--primary);
+  box-shadow: 0 0 0 3px var(--primary-light);
+}
+.ip-mode-icon {
+  font-size: 18px;
+  line-height: 1;
+  flex-shrink: 0;
+}
+.ip-mode-btn.clean .ip-mode-icon {
+  color: var(--green);
+}
+.ip-mode-btn.all .ip-mode-icon {
+  color: var(--primary);
+}
+.ip-mode-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  flex: 1;
+  min-width: 0;
+}
+.ip-mode-text strong {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
+}
+.ip-mode-text small {
+  font-size: 11px;
+  color: var(--text3);
+}
+.ip-mode-arrow {
+  font-size: 14px;
+  color: var(--text3);
+  flex-shrink: 0;
+  transition:
+    transform 0.15s,
+    color 0.15s;
+}
+.ip-mode-btn:hover .ip-mode-arrow {
+  transform: translateX(3px);
+  color: var(--primary);
 }
 
 .ip-nav-bar {
